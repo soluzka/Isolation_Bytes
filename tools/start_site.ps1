@@ -8,6 +8,19 @@ $py = Join-Path $root '.venv\Scripts\python.exe'
 
 Add-Content $log "$(Get-Date -Format s) start_site.ps1 starting"
 
+# Start the fixed Cloudflare tunnel first, so the tunnel is ready while Flask starts.
+$tunnel = Get-CimInstance Win32_Process -Filter "Name='cloudflared.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'tunnel run isolation-bytes' }
+if (-not $tunnel) {
+    if (Test-Path $cf) {
+        Start-Process -FilePath $cf -ArgumentList 'tunnel', 'run', 'isolation-bytes' -WindowStyle Hidden -RedirectStandardOutput (Join-Path $logDir 'tunnel.log') -RedirectStandardError (Join-Path $logDir 'tunnel.err.log')
+        Add-Content $log "$(Get-Date -Format s) started cloudflared tunnel isolation-bytes"
+    } else {
+        Add-Content $log "$(Get-Date -Format s) ERROR cloudflared not found at $cf"
+    }
+} else {
+    Add-Content $log "$(Get-Date -Format s) tunnel already running"
+}
+
 # Wait up to 2 minutes for drive D: and the virtual env.
 for ($i = 0; $i -lt 24; $i++) {
     if (Test-Path $py) { break }
@@ -29,15 +42,3 @@ if (-not $listening) {
     Add-Content $log "$(Get-Date -Format s) port 8000 already in use, Flask not started again"
 }
 
-# Start the fixed Cloudflare tunnel only when it is not already running.
-$tunnel = Get-CimInstance Win32_Process -Filter "Name='cloudflared.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'tunnel run isolation-bytes' }
-if (-not $tunnel) {
-    if (Test-Path $cf) {
-        Start-Process -FilePath $cf -ArgumentList 'tunnel', 'run', 'isolation-bytes' -WindowStyle Hidden -RedirectStandardOutput (Join-Path $logDir 'tunnel.log') -RedirectStandardError (Join-Path $logDir 'tunnel.err.log')
-        Add-Content $log "$(Get-Date -Format s) started cloudflared tunnel isolation-bytes"
-    } else {
-        Add-Content $log "$(Get-Date -Format s) ERROR cloudflared not found at $cf"
-    }
-} else {
-    Add-Content $log "$(Get-Date -Format s) tunnel already running"
-}
