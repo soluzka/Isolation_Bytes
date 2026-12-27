@@ -35,13 +35,13 @@
         .platform-name { display: block; margin-top: 12px; color: #778da9; font-size: 0.9rem; }
         .platform-name strong { color: #90e0ef; }
 
-        /* iOS instructions overlay */
-        .ios-guide { display: none; background: #0d1b2a; border: 1px solid #415a77; border-radius: 10px;
+        /* Platform guide overlay */
+        .install-guide { display: none; background: #0d1b2a; border: 1px solid #415a77; border-radius: 10px;
                      padding: 24px; margin-top: 20px; text-align: left; }
-        .ios-guide h3 { color: #90e0ef; margin: 0 0 12px 0; text-align: center; }
-        .ios-guide ol { color: #a0a8b8; padding-left: 20px; line-height: 1.8; }
-        .ios-guide ol li { margin: 8px 0; }
-        .ios-guide code { background: #1b263b; padding: 2px 8px; border-radius: 4px; color: #00b4d8; }
+        .install-guide h3 { color: #90e0ef; margin: 0 0 12px 0; text-align: center; }
+        .install-guide ol { color: #a0a8b8; padding-left: 20px; line-height: 1.8; }
+        .install-guide ol li { margin: 8px 0; }
+        .install-guide code { background: #1b263b; padding: 2px 8px; border-radius: 4px; color: #00b4d8; }
 
         /* Manual download cards */
         .section-title { color: #778da9; font-size: 0.9rem; text-transform: uppercase;
@@ -84,7 +84,7 @@
             <!-- Universal Python launcher — works on any OS with Python 3.8+ -->
             <div style="margin-top:20px;padding:14px;background:#0d1b2a;border-radius:8px;border:1px solid #415a77">
                 <p style="margin:0 0 10px 0;color:#90e0ef;font-size:0.9rem;font-weight:bold">
-                    Runs on any system (Windows, macOS, Linux, ChromeOS)
+                    Runs on Windows
                 </p>
                 <p style="margin:0 0 10px 0;color:#778da9;font-size:0.8rem">
                     Download the universal launcher (requires Python 3.8+):<br>
@@ -95,34 +95,8 @@
                 </a>
             </div>
 
-            <!-- iOS guide (shown only on iOS) -->
-            <div class="ios-guide" id="iosGuide">
-                <h3>Install on iOS / iPadOS</h3>
-                <ol>
-                    <li>Tap the <strong>Share</strong> button (square with up arrow) in Safari's toolbar</li>
-                    <li>Scroll down and tap <strong>Add to Home Screen</strong></li>
-                    <li>Tap <strong>Add</strong></li>
-                    <li>Isolation Bytes will appear on your home screen with its own icon</li>
-                </ol>
-                <p style="text-align:center;color:#778da9;font-size:0.85rem;margin-top:12px">
-                    It works like a native app — fullscreen, offline cache, and push notifications.
-                </p>
-                <div style="text-align:center;margin-top:16px">
-                    <a class="btn" href="/download/install-ios.mobileconfig" download style="font-size:1.05rem;padding:12px 24px">
-                        Install via Configuration Profile
-                    </a>
-                </div>
-                <p style="text-align:center;color:#778da9;font-size:0.8rem;margin-top:8px">
-                    Downloads a profile that adds Isolation Bytes to your home screen automatically. Open Settings &gt; Profile Downloaded to install.
-                </p>
-                <div style="background:#1b263b;border-radius:6px;padding:10px;margin-top:12px;font-size:0.8rem;color:#a0a8b8;text-align:left">
-                    <strong style="color:#90e0ef">Startup Apps:</strong> iOS does not allow third-party apps to auto-launch at boot.
-                    Pin Isolation Bytes to your home screen or Dock for one-tap access, and enable notifications for security alerts.
-                </div>
-            </div>
-
             <!-- Windows one-click guide (shown only on Windows) -->
-            <div class="ios-guide" id="windowsGuide">
+            <div class="install-guide" id="windowsGuide">
                 <h3>Install on Windows</h3>
                 <p style="text-align:center;color:#a0a8b8;margin-bottom:16px">
                     Download and run the installer — it automatically trusts the certificate and installs Isolation Bytes with auto-updates.
@@ -157,16 +131,8 @@
     var ua = navigator.userAgent.toLowerCase();
     var platform = navigator.platform.toLowerCase();
 
-    var isAndroid = ua.indexOf('android') >= 0;
-    var isIOS = ua.indexOf('iphone') >= 0 || ua.indexOf('ipad') >= 0 || ua.indexOf('ipod') >= 0;
-    // iPadOS 13+ reports as Mac, so check for touch + Mac
-    var isIPadOS = platform.indexOf('mac') >= 0 && ('ontouchend' in document) && !isIOS;
-    var isIOSOrIPad = isIOS || isIPadOS;
     var isWindowsPhone = ua.indexOf('windows phone') >= 0;
     var isWindows = platform.indexOf('win') >= 0 && !isWindowsPhone;
-    var isMac = platform.indexOf('mac') >= 0 && !isIOSOrIPad;
-    var isLinux = platform.indexOf('linux') >= 0 && !isAndroid;
-    var isChromeOS = ua.indexOf('cros') >= 0;
 
     // Determine the detected platform label and primary download
     var detectedLabel = 'Unknown';
@@ -175,21 +141,6 @@
     if (isWindows) {
         detectedLabel = 'Windows';
         primaryDownload = '/download/IsolationBytes.appinstaller';
-    } else if (isAndroid) {
-        detectedLabel = 'Android';
-        primaryDownload = '/download/IsolationBytes.apk';
-    } else if (isIOSOrIPad) {
-        detectedLabel = 'iOS / iPadOS';
-        primaryDownload = null; // PWA — no download
-    } else if (isMac) {
-        detectedLabel = 'macOS';
-        primaryDownload = '/download/install-macos.sh';
-    } else if (isChromeOS) {
-        detectedLabel = 'ChromeOS';
-        primaryDownload = null; // PWA install prompt
-    } else if (isLinux) {
-        detectedLabel = 'Linux';
-        primaryDownload = '/download/install-linux.sh';
     } else {
         detectedLabel = platform || 'Unknown';
         primaryDownload = null;
@@ -198,7 +149,7 @@
     document.getElementById('detectedPlatform').innerHTML =
         'Detected: <strong>' + detectedLabel + '</strong>';
 
-    // ─── PWA install prompt (Chrome/Edge/ChromeOS) ───────────────────────
+    // ─── PWA install prompt (Chrome/Edge) ────────────────────────────────
     var deferredPrompt = null;
     window.addEventListener('beforeinstallprompt', function(e) {
         e.preventDefault();
@@ -220,7 +171,7 @@
     function universalInstall() {
         var btn = document.getElementById('universalInstallBtn');
 
-        // 1. If browser supports PWA install prompt (Chrome/Edge/ChromeOS/Android Chrome)
+        // 1. If browser supports PWA install prompt (Chrome/Edge)
         if (deferredPrompt) {
             deferredPrompt.prompt();
             deferredPrompt.userChoice.then(function(choice) {
@@ -232,16 +183,7 @@
             return;
         }
 
-        // 2. iOS / iPadOS — show the Add to Home Screen guide
-        if (isIOSOrIPad) {
-            var guide = document.getElementById('iosGuide');
-            guide.style.display = 'block';
-            guide.scrollIntoView({ behavior: 'smooth' });
-            btn.textContent = 'Follow steps below';
-            return;
-        }
-
-        // 3. Windows — show the one-click PowerShell guide
+        // 2. Windows — show the one-click PowerShell guide
         if (isWindows) {
             var guide = document.getElementById('windowsGuide');
             guide.style.display = 'block';
@@ -250,28 +192,7 @@
             return;
         }
 
-        // 4. Android (non-Chrome browser) — download APK
-        if (isAndroid) {
-            window.location.href = '/download/IsolationBytes.apk';
-            btn.textContent = 'Downloading APK...';
-            return;
-        }
-
-        // 5. macOS — download installer script
-        if (isMac) {
-            window.location.href = '/download/install-macos.sh';
-            btn.textContent = 'Downloading installer...';
-            return;
-        }
-
-        // 6. Linux — download installer script
-        if (isLinux) {
-            window.location.href = '/download/install-linux.sh';
-            btn.textContent = 'Downloading installer...';
-            return;
-        }
-
-        // 7. Unknown platform — try PWA prompt, fallback to opening the app
+        // 3. Unknown platform — try PWA prompt, fallback to opening the app
         if (deferredPrompt) {
             deferredPrompt.prompt();
         } else {
@@ -309,49 +230,6 @@
                 { text: 'Certificate', url: '/download/IsolationBytes.cer', primary: false }
             ],
             instructions: '<strong>Universal Launcher (recommended):</strong> Download and run — detects your system, installs the MSIX, trusts the certificate, and launches the app. Works from any console. <strong>Or use the .bat installer:</strong> Double-click to run. <strong>Manual:</strong> Download the .cer, install to "Trusted People", then open the .msix.'
-        },
-        {
-            name: 'Android', icon: '🤖', detected: isAndroid, desc: 'Android 7.0+ (APK + Termux Agent)',
-            buttons: [
-                { text: 'Download APK', url: '/download/IsolationBytes.apk', primary: true },
-                { text: 'Agent (Termux)', url: '/download/install-android.sh', primary: false }
-            ],
-            instructions: '<strong>App:</strong> Download the APK, then open it. Enable "Install from unknown sources" in Settings > Security if prompted. <strong>Agent (network monitoring):</strong> Install Termux from F-Droid, run <code>pkg install python</code>, then <code>bash install-android.sh</code>. Monitors connections, processes, and local network devices with auto-start on boot.'
-        },
-        {
-            name: 'iOS / iPadOS', icon: '📱', detected: isIOSOrIPad, desc: 'iPhone & iPad (PWA + Profile)',
-            buttons: [
-                { text: 'Open in Safari', url: 'https://isolation-bytes.com/', primary: true },
-                { text: 'Config Profile', url: '/download/install-ios.mobileconfig', primary: false }
-            ],
-            instructions: 'Open in Safari, tap Share > Add to Home Screen. Or download the Configuration Profile and install via Settings > Profile Downloaded for a fullscreen web app with its own icon.'
-        },
-        {
-            name: 'macOS', icon: '🍎', detected: isMac, desc: 'macOS 10.13+ (Intel & Apple Silicon)',
-            buttons: [
-                { text: 'Download Installer', url: '/download/install-macos.sh', primary: true },
-                { text: 'Universal Installer', url: '/download/install-universal.sh', primary: false },
-                { text: 'Open in Browser', url: 'https://isolation-bytes.com/', primary: false }
-            ],
-            instructions: 'Run <code>bash install-macos.sh</code> in Terminal. Creates a .app bundle in /Applications. <strong>Universal Installer:</strong> Auto-installs Python 3.11+ if missing, then installs everything.'
-        },
-        {
-            name: 'Linux', icon: '🐧', detected: isLinux, desc: 'Ubuntu, Fedora, Arch, Raspberry Pi',
-            buttons: [
-                { text: 'Download Installer', url: '/download/install-linux.sh', primary: true },
-                { text: 'Universal Installer', url: '/download/install-universal.sh', primary: false },
-                { text: 'Open in Browser', url: 'https://isolation-bytes.com/', primary: false }
-            ],
-            instructions: 'Run <code>bash install-linux.sh</code> in a terminal. Auto-detects Chromium, Firefox, Epiphany, Midori, Falkon. <strong>Universal Installer:</strong> Auto-installs Python 3.11+ if missing, then installs everything.'
-        },
-        {
-            name: 'ChromeOS', icon: '💻', detected: isChromeOS, desc: 'Chromebook & Chromebox (PWA + Linux Agent)',
-            buttons: [
-                { text: 'Install as PWA', url: 'https://isolation-bytes.com/', primary: true },
-                { text: 'Chrome Extension', url: '/download/chromeos-extension.zip', primary: false },
-                { text: 'Agent (Linux)', url: '/download/install-chromeos.sh', primary: false }
-            ],
-            instructions: '<strong>PWA:</strong> Click the install icon in Chrome\'s address bar. <strong>Agent (network monitoring):</strong> Enable Linux development environment in Settings, open Terminal, run <code>bash install-chromeos.sh</code>. Monitors container processes and network connections with systemd auto-start.'
         },
         {
             name: 'Any Device (PWA)', icon: '🌐', detected: false, desc: 'Download the PWA package for any platform',
