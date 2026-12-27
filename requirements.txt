@@ -1,4 +1,4 @@
-﻿# Isolation Bytes - Python dependencies
+# Isolation Bytes - Python dependencies
 # Compatible with Python 3.10+
 
 # ---- Flask web framework ----
@@ -162,7 +162,7 @@ pybase64>=1.0.0
 pypika>=0.48.0
 regex>=2022.0.0
 requests-toolbelt>=1.0.0
-simple-websocket>=1.0.0
+simple-websocket>=1.2.2
 smart-open>=6.0.0
 smmap>=5.0.0
 #thinc>=8.0.0
