@@ -1,4 +1,4 @@
-﻿# Isolation Bytes - Python dependencies
+# Isolation Bytes - Python dependencies
 # Compatible with Python 3.10+
 
 # ---- Flask web framework ----
@@ -17,7 +17,7 @@ Flask-WTF>=1.0.0
 
 # Cryptography for file encryption/decryption
 cffi>=1.15.0
-cryptography>=41.0.0
+cryptography>=51.0.1
 
 # Requests for HTTP file download
 requests>=2.28.0
