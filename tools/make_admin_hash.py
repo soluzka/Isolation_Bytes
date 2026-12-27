@@ -13,7 +13,7 @@ Usage:
     python tools/make_admin_hash.py --generate-username --generate-password
     python tools/make_admin_hash.py --username NAME --password PASS --write-env
     python tools/make_admin_hash.py --username NAME --password PASS --write-env \
-        --server https://isolation-bytes.com
+        --server https://origin.isolation-bytes.com
 
 The built EXE (make_admin_hash.exe) asks for the same values when double-clicked.
 """
@@ -190,7 +190,7 @@ def main():
     parser.add_argument("--generate-username", action="store_true", help="Generate a hard-to-guess username.")
     parser.add_argument("--generate-password", action="store_true", help="Generate a strong 24-character password.")
     parser.add_argument("--write-env", action="store_true", help="Save the new admin username and hash to .env.")
-    parser.add_argument("--server", default="", help="Website URL to update remotely (e.g. https://isolation-bytes.com).")
+    parser.add_argument("--server", default="", help="Website URL to update remotely (e.g. https://origin.isolation-bytes.com).")
     parser.add_argument("--api-key", default="", help="Cloud API key for --server (default: CLOUD_API_KEY from local .env).")
     args = parser.parse_args()
 
@@ -294,12 +294,12 @@ def main():
     if not push_url and interactive:
         try:
             entered_url = input(
-                "\nWebsite URL to update (Enter = https://isolation-bytes.com, 'skip' = no): "
+                "\nWebsite URL to update (Enter = https://origin.isolation-bytes.com, 'skip' = no): "
             ).strip()
         except (EOFError, KeyboardInterrupt):
             entered_url = 'skip'
         if entered_url.lower() not in ('skip', 'no', 'n'):
-            push_url = entered_url or 'https://isolation-bytes.com'
+            push_url = entered_url or 'https://origin.isolation-bytes.com'
 
     if push_url:
         if not push_key and interactive:
