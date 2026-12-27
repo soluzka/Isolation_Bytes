@@ -101,14 +101,11 @@ class StandaloneAgent:
         # Track unblocked-but-not-quarantined files so they can still be
         # quarantined later from the dashboard.
         self._unblocked_files = []
-        # Self-heal: fix old-style blocked files that denied SYSTEM/Admin
-        # permissions (which made quarantine impossible).  This runs once
-        # at startup so the agent can actually quarantine files that were
-        # blocked by older versions of the agent.
-        try:
-            self._self_heal_blocked_files()
-        except Exception as e:
-            print(f"[INIT] Self-heal error: {e}")
+        # Old-style blocked files are released one by one during the scan
+        # (see _release_old_block_if_any / the unreadable-file branch in
+        # _scan_directory).  High/critical threats get blocked again; medium
+        # and low threats stay unblocked.  The old startup-wide self-heal is
+        # skipped because it re-blocked every file and delayed startup.
 
     def _count_existing_quarantined(self):
         """Count files already in the quarantine directory at startup."""
@@ -264,6 +261,23 @@ class StandaloneAgent:
                 self._unblocked_files.append(filepath)
             self._blocked_files.remove(filepath)
             self._save_blocked_registry()
+
+    def _release_old_block_if_any(self, filepath):
+        """Remove an old in-place block from a medium/low finding so the file
+        stays usable and is only reported, not blocked, on this and later scans."""
+        try:
+            is_blocked = filepath in self._blocked_files
+        except Exception:
+            is_blocked = False
+        if is_blocked:
+            try:
+                self._unblock_file(filepath)
+            except Exception:
+                pass
+            try:
+                self._unregister_blocked_file(filepath)
+            except Exception:
+                pass
 
     def _discover_full_scan_dirs(self):
         """Discover all directories to scan across the entire PC.
@@ -1727,24 +1741,29 @@ X-GNOME-Autostart-enabled=true
                         elif filepath in self._blocked_files:
                             is_blocked = True
                         if is_blocked:
-                            # Already blocked — still report it as a finding
-                            # with the ORIGINAL threat type so dashboard
-                            # counters for ransomware/persistence stay populated
-                            findings.append({
-                                'path': filepath,
-                                'severity': 'high',
-                                'reason': f'Blocked threat (previously detected: {blocked_ttype})',
-                                'hash': '',
-                                'rule': 'blocked_threat',
-                                'tags': [],
-                                'threat_type': blocked_ttype,
-                                'description': 'File blocked in place by Isolation Bytes',
-                                'quarantined': False,
-                                'blocked': True,
-                            })
+                            # Previously blocked under the old policy. Release
+                            # it and scan it again: high/critical threats get
+                            # blocked again, medium/low threats stay unblocked
+                            # and are only reported.
+                            self._unblock_file(filepath)
+                            self._unregister_blocked_file(filepath)
+                            if not os.access(filepath, os.R_OK):
+                                findings.append({
+                                    'path': filepath,
+                                    'severity': 'high',
+                                    'reason': f'Blocked threat (previously detected: {blocked_ttype})',
+                                    'hash': '',
+                                    'rule': 'blocked_threat',
+                                    'tags': [],
+                                    'threat_type': blocked_ttype,
+                                    'description': 'File blocked in place by Isolation Bytes',
+                                    'quarantined': False,
+                                    'blocked': True,
+                                })
+                                continue
+                        else:
+                            self._skipped_files.add(filepath)
                             continue
-                        self._skipped_files.add(filepath)
-                        continue
                     matches = self._scan_file_yara(filepath)
                     self._files_scanned += 1
                     if matches:
@@ -1776,9 +1795,17 @@ X-GNOME-Autostart-enabled=true
                         # Low-severity matches are included so the dashboard
                         # shows YARA suspicious activity and users can review.
                         if _rank_of(highest) >= _rank_of('low'):
-                            # Block ALL detections in place (deny execute/read/write)
-                            # so even low/medium threats can't run
-                            blocked = self._block_file_in_place(filepath)
+                            # Block only high/critical detections in place.
+                            # Medium/low findings are reported for review,
+                            # not blocked and not counted as blocked threats.
+                            should_block = _rank_of(highest) >= _rank_of('high')
+                            if should_block:
+                                blocked = self._block_file_in_place(filepath)
+                                if blocked:
+                                    self._threats_blocked += 1
+                            else:
+                                blocked = False
+                                self._release_old_block_if_any(filepath)
                             for m in matches:
                                 try:
                                     sev = get_match_severity(m) or 'medium'
@@ -1839,33 +1866,24 @@ X-GNOME-Autostart-enabled=true
                                     'quarantined': False,
                                     'blocked': blocked,
                                 })
-                                try:
-                                    self._register_blocked_file(filepath, threat_type)
-                                except Exception:
-                                    pass
+                                if should_block:
+                                    try:
+                                        self._register_blocked_file(filepath, threat_type)
+                                    except Exception:
+                                        pass
                                 print(f"[FINDING] {filepath} | type={threat_type} | rule={m.rule} | sev={sev}")
-                            # Count as a blocked threat only for high/critical
-                            # matches, not medium, to avoid inflating the
-                            # dashboard counter with low-confidence hits.
-                            if _rank_of(highest) >= _rank_of('high'):
-                                self._threats_blocked += 1
-                                # Block in place only — no quarantine during scan.
-                                # Quarantine is a separate manual action from the dashboard.
-                                bok = self._block_file_in_place(filepath)
-                                if bok:
-                                    for f in findings:
-                                        if f.get('path') == filepath:
+                            # High/critical matches that failed the in-place
+                            # block try the rename fallback.  Medium/low
+                            # matches are never blocked or counted.
+                            if should_block and not blocked:
+                                rok = self._rename_block_fallback(filepath)
+                                for f in findings:
+                                    if f.get('path') == filepath:
+                                        if rok:
                                             f['blocked'] = True
-                                else:
-                                    # Block failed — try rename fallback
-                                    rok = self._rename_block_fallback(filepath)
-                                    for f in findings:
-                                        if f.get('path') == filepath:
-                                            if rok:
-                                                f['blocked'] = True
-                                                f['renamed'] = True
-                                            else:
-                                                f['block_error'] = True
+                                            f['renamed'] = True
+                                        else:
+                                            f['block_error'] = True
                     # ML detection — always run, even on YARA-matched files
                     # so ransomware/persistence indicators are counted
                     try:
@@ -1890,10 +1908,16 @@ X-GNOME-Autostart-enabled=true
                                     existing['ml_suspicious'] = True
                                 existing['tags'] = (existing.get('tags') or []) + ['ml', 'heuristic', ml_ttype]
                             else:
-                                blocked = self._block_file_in_place(filepath)
+                                ml_severity = 'high' if ml_score >= 60 else 'medium'
+                                should_block = ml_severity == 'high'
+                                if should_block:
+                                    blocked = self._block_file_in_place(filepath)
+                                else:
+                                    blocked = False
+                                    self._release_old_block_if_any(filepath)
                                 findings.append({
                                     'path': filepath,
-                                    'severity': 'high' if ml_score >= 60 else 'medium',
+                                    'severity': ml_severity,
                                     'reason': ml_reason,
                                     'hash': h,
                                     'rule': 'ml_heuristic',
@@ -1904,11 +1928,12 @@ X-GNOME-Autostart-enabled=true
                                     'quarantined': False,
                                     'blocked': blocked,
                                 })
-                                try:
-                                    self._register_blocked_file(filepath, ml_ttype)
-                                except Exception:
-                                    pass
-                                self._threats_blocked += 1
+                                if should_block:
+                                    try:
+                                        self._register_blocked_file(filepath, ml_ttype)
+                                    except Exception:
+                                        pass
+                                    self._threats_blocked += 1
                             print(f"[ML FINDING] {filepath} | type={ml_ttype} | score={ml_score} | {ml_reason}")
                     except Exception:
                         pass
@@ -2524,7 +2549,12 @@ X-GNOME-Autostart-enabled=true
                 if not highest:
                     highest = 'medium'
                 if _rank_of(highest) >= _rank_of('low'):
-                    blocked = self._block_file_in_place(filepath)
+                    should_block = _rank_of(highest) >= _rank_of('high')
+                    if should_block:
+                        blocked = self._block_file_in_place(filepath)
+                    else:
+                        blocked = False
+                        self._release_old_block_if_any(filepath)
                     for m in matches:
                         try:
                             sev = get_match_severity(m) or 'low'
@@ -2578,15 +2608,14 @@ X-GNOME-Autostart-enabled=true
                             'quarantined': False,
                             'blocked': blocked,
                         })
-                        try:
-                            self._register_blocked_file(filepath, threat_type)
-                        except Exception:
-                            pass
-                    if _rank_of(highest) >= _rank_of('high'):
+                        if should_block:
+                            try:
+                                self._register_blocked_file(filepath, threat_type)
+                            except Exception:
+                                pass
+                    if should_block:
                         self._threats_blocked += 1
-                        # Block in place only — no quarantine during scan
-                        bok = self._block_file_in_place(filepath)
-                        if not bok:
+                        if not blocked:
                             rok = self._rename_block_fallback(filepath)
                             for f in findings:
                                 if rok:
@@ -2594,9 +2623,6 @@ X-GNOME-Autostart-enabled=true
                                     f['renamed'] = True
                                 else:
                                     f['block_error'] = True
-                        else:
-                            for f in findings:
-                                f['blocked'] = True
             # ML detection for single file scan — always run
             ml_suspicious, ml_score, ml_reason, ml_ttype = self._ml_scan_file(filepath)
             if ml_suspicious:
@@ -2609,10 +2635,16 @@ X-GNOME-Autostart-enabled=true
                         existing['threat_type'] = ml_ttype
                     existing['tags'] = (existing.get('tags') or []) + ['ml', 'heuristic', ml_ttype]
                 else:
-                    blocked = self._block_file_in_place(filepath)
+                    ml_severity = 'high' if ml_score >= 60 else 'medium'
+                    should_block = ml_severity == 'high'
+                    if should_block:
+                        blocked = self._block_file_in_place(filepath)
+                    else:
+                        blocked = False
+                        self._release_old_block_if_any(filepath)
                     findings.append({
                         'path': filepath,
-                        'severity': 'high' if ml_score >= 60 else 'medium',
+                        'severity': ml_severity,
                         'reason': ml_reason,
                         'hash': file_hash,
                         'rule': 'ml_heuristic',
@@ -2623,11 +2655,12 @@ X-GNOME-Autostart-enabled=true
                         'quarantined': False,
                         'blocked': blocked,
                     })
-                    try:
-                        self._register_blocked_file(filepath, ml_ttype)
-                    except Exception:
-                        pass
-                    self._threats_blocked += 1
+                    if should_block:
+                        try:
+                            self._register_blocked_file(filepath, ml_ttype)
+                        except Exception:
+                            pass
+                        self._threats_blocked += 1
                     print(f"[ML FINDING] {filepath} | type={ml_ttype} | score={ml_score} | {ml_reason}")
             self._report(findings, report_type='single_file_scan')
             if findings:
