@@ -97,7 +97,7 @@ pefile>=2023.2.7
 redis>=5.0.1
 
 # Let's Encrypt certificate automation
-certbot>=5.7.0
+certbot>=5.12.1
 certbot-dns-godaddy>=2.8.0
 
 # UPnP client for auto port forwarding
