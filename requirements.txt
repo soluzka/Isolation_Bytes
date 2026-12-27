@@ -1,4 +1,4 @@
-﻿# Isolation Bytes - Python dependencies
+# Isolation Bytes - Python dependencies
 # Compatible with Python 3.10+
 
 # ---- Flask web framework ----
@@ -75,7 +75,7 @@ pyotp>=2.8.0
 py7zr>=0.20.0
 
 # Machine Learning
-joblib>=1.2.0
+joblib>=1.6.0
 
 # Network monitoring / rate limiting
 flask-limiter>=3.0.0

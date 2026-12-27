@@ -71,7 +71,7 @@ py7zr>=1.1.3
 dnspython>=2.7.0
 
 # Machine Learning dependencies
-joblib<1.3.0
+joblib<1.7.0
 requests>=2.33.0
 psutil>=5.9.0
 
