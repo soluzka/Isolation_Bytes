@@ -1,27 +1,30 @@
 from utils.paths import get_resource_path
 import os
+
+import os
 import shutil
 import logging
-import platform
-import subprocess
-import sys
-import threading
-import time
-import json
-import requests
-from datetime import datetime
-from security.secure_message import encrypt_message
-from config import USE_CLAMAV, USE_YARA, CUSTOM_SIGNATURE_PATH, OPEN_BLOCKLISTS
 
 POWERSHELL_PATH = shutil.which('powershell') or 'powershell'
+import platform
+import subprocess
+from security.secure_message import encrypt_message  # Ensure encrypt_message is imported
+import requests
+from datetime import datetime
+import json
 
 # --- Windows subprocess window suppression ---
+import sys
 if sys.platform == 'win32':
     DETACHED_PROCESS = 0x00000008
     CREATE_NO_WINDOW = 0x08000000
 else:
     DETACHED_PROCESS = 0
     CREATE_NO_WINDOW = 0
+import threading
+import time
+import sys
+from config import USE_CLAMAV, USE_YARA, CUSTOM_SIGNATURE_PATH, OPEN_BLOCKLISTS
 
 # --- YARA full-folder scan utility ---
 def scan_all_folders_with_yara(monitored_folders, rules_path=None):
@@ -29,15 +32,15 @@ def scan_all_folders_with_yara(monitored_folders, rules_path=None):
     Scan all files in all monitored folders (recursively) with YARA.
     Returns a list of results (matches and errors).
     """
-    from scan_pipeline import scan_file_yara
+    from security.yara_scanner import scan_file_with_yara
+    import os
     results = []
     for folder in monitored_folders:
         for root, dirs, files in os.walk(folder):
             for filename in files:
                 filepath = os.path.join(root, filename)
                 try:
-                    matches, _normalized = scan_file_yara(filepath)
-                    if matches:
+                    if scan_file_with_yara(filepath, rules_path):
                         results.append(f"YARA match: {filepath}")
                 except Exception as e:
                     results.append(f"Error scanning {filepath}: {e}")
@@ -50,6 +53,8 @@ def scan_all_folders_for_phishing(monitored_folders, quarantine_dir=None):
     Quarantines files with phishing findings. Returns a list of findings.
     """
     from phishing_detector import scan_file_for_phishing
+    import os
+    import shutil
     results = []
     for folder in monitored_folders:
         for root, dirs, files in os.walk(folder):
@@ -151,10 +156,10 @@ def update_malware_bazaar_signatures():
                             os.remove(backup_file)
                         os.rename(signatures_file, backup_file)
                     
-                    # Read existing signatures first (from backup file since we just renamed it)
+# Read existing signatures first
                     existing_signatures = set()
-                    if os.path.exists(backup_file):
-                        with open(get_resource_path(backup_file), 'r', encoding='utf-8') as f:
+                    if os.path.exists(signatures_file):
+                        with open(get_resource_path(os.path.join(signatures_file)), 'r', encoding='utf-8') as f:
                             for line in f:
                                 if line.strip() and not line.startswith('#'):
                                     existing_signatures.add(line.strip())
@@ -346,6 +351,7 @@ def update_clamav_definitions():
     if pf.system() == "Windows":
         return False  # Use Windows Defender on Windows
 
+    import shutil
     freshclam = shutil.which('freshclam')
     if not freshclam:
         logging.debug("ClamAV (freshclam) not installed — skipping definition update")

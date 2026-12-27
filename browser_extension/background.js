@@ -3,7 +3,7 @@
 // and cloud agent reporting. Uses the cloud server at isolation-bytes.com.
 
 const CLOUD_URL = 'https://isolation-bytes.com';
-const API_KEY = '__CLOUD_API_KEY__';
+const API_KEY = 'af5caf8d3d8080f8a8686f72dfa52eb92dad9ef95ebfdcd6f6494cf99ed6b909';
 const EXTENSION_DEVICE_ID = 'BROWSER-' + (chrome.runtime?.id || 'unknown').slice(0, 8).toUpperCase();
 
 async function backendPhishingCheck(url) {

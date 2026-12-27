@@ -1,5 +1,4 @@
 """Decorated GUI launcher for the SFX installer."""
-import base64
 import os
 import sys
 import subprocess
@@ -31,14 +30,9 @@ def run_sfx():
         _message('SFX installer not found. Please run build_config.py first.')
         return
     try:
-        # Run via -EncodedCommand so the file path is not parsed as PowerShell text.
-        escaped_sfx = sfx.replace('"', '`"')
-        ps_script = f'Start-Process -FilePath "{escaped_sfx}" -Verb RunAs'
-        encoded = base64.b64encode(ps_script.encode('utf-16-le')).decode('ascii')
         subprocess.Popen(
-            ['powershell', '-EncodedCommand', encoded],
+            ['powershell', '-Command', f'Start-Process -FilePath "{sfx}" -Verb RunAs'],
             shell=False,
-            creationflags=0x08000000,
         )
         sys.exit(0)
     except Exception as e:

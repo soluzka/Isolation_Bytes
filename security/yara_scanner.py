@@ -3,6 +3,7 @@ import os
 import logging
 import sys
 import time
+import functools
 import warnings
 import re
 from yara import Error as YaraError, TimeoutError as YaraTimeoutError
@@ -134,12 +135,6 @@ NOISY_RULE_NAMES = {
     'VirtualizationEscape',
     'ZeroTrustBypass',
     'cobalt_strike_tmp01925d3f',
-    # NOTE: SuspDllOwnship, DLL security, and Microsoft threat rules have been
-    # intentionally removed from this suppression list so they actively scan
-    # for real malware (Trojan:Win32/SuspDllOwnship.ZA!MTB, etc.).
-    # False positives on legitimate admin operations are handled by the
-    # adaptive rule_reputation system (record_clean_hit / record_malware_hit)
-    # and by the multi-family confidence check in conditional_startup.py.
 }
 
 # Rule-name keywords that indicate a known malware family or definitive malware
@@ -189,10 +184,6 @@ DEFINITIVE_MALWARE_KEYWORDS = (
     'zaccess', 'zbot', 'zloader', 'zusy',
     # Specific families found in the local rule set
     'clickfix', 'clandestine',
-    # Microsoft-specific threats and new malware families
-    'suspdllownship', 'china_chopper', 'covenant', 'empire', 'powersploit',
-    'b374k', 'r57', 'c99', 'c100', 'webshell', 'backdoor',
-    'dll_hijacking', 'sideloading', 'injection', 'phantom', 'comodo',
 )
 
 def _classify_filetype(filepath):
@@ -314,34 +305,9 @@ def _classify_filetype(filepath):
 
     return ''
 
-_RULES_CACHE = None
-_RULES_CACHE_SIGNATURE = None
-_RULES_CACHE_CHECKED_AT = 0.0
-_RULES_CACHE_TTL = 30.0  # seconds; picks up AI-learned/new rules without recompiling per file
-
-
-def _yara_rules_signature(rules_dir):
-    """Cheap signature of the rule files so edited/added rules invalidate cache."""
-    entries = []
-    try:
-        for root, _, files in os.walk(rules_dir):
-            for name in files:
-                if not name.endswith(('.yar', '.yara')):
-                    continue
-                path = os.path.join(root, name)
-                try:
-                    stat = os.stat(path)
-                    entries.append((path, stat.st_mtime_ns, stat.st_size))
-                except OSError:
-                    continue
-    except Exception:
-        return None
-    return tuple(sorted(entries))
-
-
+@functools.lru_cache(maxsize=None)
 def load_yara_rules():
     """Load YARA rules from the rules directory structure or create basic rules if none exist."""
-    global _RULES_CACHE, _RULES_CACHE_SIGNATURE, _RULES_CACHE_CHECKED_AT
     # Create a fallback rule to ensure we have at least one rule available
     # NOTE: This fallback is only used if no external .yar rule files are found.
     # It is compiled here so it's ready to append if needed, but it is NOT
@@ -393,14 +359,6 @@ def load_yara_rules():
     # Find the YARA rules directory
     security_dir = os.path.dirname(os.path.abspath(__file__))
     rules_dir = os.path.join(security_dir, 'yara_rules')
-
-    now = time.time()
-    if _RULES_CACHE is not None and now - _RULES_CACHE_CHECKED_AT < _RULES_CACHE_TTL:
-        return _RULES_CACHE
-    signature = _yara_rules_signature(rules_dir)
-    _RULES_CACHE_CHECKED_AT = now
-    if _RULES_CACHE is not None and signature == _RULES_CACHE_SIGNATURE:
-        return _RULES_CACHE
     
     # Check if rules directory exists
     if not os.path.exists(rules_dir):
@@ -486,12 +444,9 @@ def load_yara_rules():
         
         if not compiled_rules and fallback_rule:
             logging.warning("No rules could be compiled, using fallback rule only")
-            result = [fallback_rule]
-        else:
-            result = compiled_rules
-        _RULES_CACHE = result
-        _RULES_CACHE_SIGNATURE = signature
-        return result
+            return [fallback_rule]
+            
+        return compiled_rules
     
     # Create our own basic rule as a fallback if all rules fail
     except Exception as e:
@@ -499,12 +454,6 @@ def load_yara_rules():
         if fallback_rule:
             return [fallback_rule]
         return []
-
-def get_rules_fingerprint():
-    """Return a stable fingerprint of the loaded rule files for cache keys."""
-    load_yara_rules()
-    return repr(_RULES_CACHE_SIGNATURE)
-
 
 def scan_file_with_yara(filepath, timeout=2):
     """
@@ -569,8 +518,8 @@ def scan_file_with_yara(filepath, timeout=2):
         
         # Load small files into memory so libyara doesn't have to re-open the
         # path itself, which can trigger spurious "Failed to open" messages on
-        # locked/protected or oddly-handled files. Larger files are scanned by
-        # path so a multi-gigabyte file is never loaded into memory.
+        # locked/protected or oddly-handled files. Keep using the file path for
+        # anything > 100 MB to avoid excessive memory use.
         data = None
         use_data = file_size <= 5 * 1024 * 1024
 
@@ -615,10 +564,8 @@ def scan_file_with_yara(filepath, timeout=2):
                         logging.warning(f"{rule_highest.upper() if rule_highest else 'YARA'} match in {filepath}: {', '.join(rule_names)}")
             except YaraTimeoutError:
                 timeouts += 1
-                # One slow rule must not hide matches from every rule set after
-                # it: skip this rule and keep scanning the rest of the file.
-                logging.warning(f"YARA timeout scanning {filepath} (rule {rule_index}), continuing with remaining rules")
-                continue
+                logging.warning(f"YARA timeout scanning {filepath} (rule {rule_index}), stopping this file")
+                break
             except YaraError as ye:
                 errors += 1
                 logging.error(f"YARA error scanning {filepath}: {str(ye)}")
@@ -754,49 +701,9 @@ def _severity_prefix(severity):
     return f'{severity.upper()} YARA match'
 
 
-def _categorize_threat(rule_name):
-    """Categorize a YARA rule match into threat categories for better reporting."""
-    if not rule_name:
-        return 'unknown'
-    
-    rule_lower = rule_name.lower()
-    
-    # Microsoft specific threats (check first for priority)
-    if any(keyword in rule_lower for keyword in ['suspdllownship', 'microsoft_threat', 'susp_dll']):
-        return 'microsoft_threat'
-    
-    # Web shell detection
-    if any(keyword in rule_lower for keyword in ['webshell', 'web_shell', 'china_chopper', 'php_webshell', 'asp_webshell', 'jsp_webshell']):
-        return 'webshell'
-    
-    # PowerShell malware
-    if any(keyword in rule_lower for keyword in ['powershell', 'ps1', 'c2_framework', 'empire', 'powersploit', 'covenant']):
-        return 'powershell'
-    
-    # DLL security threats
-    if any(keyword in rule_lower for keyword in ['dll', 'hijacking', 'sideloading', 'injection', 'phantom', 'comodo']):
-        return 'dll_security'
-    
-    # C2 and RAT
-    if any(keyword in rule_lower for keyword in ['c2', 'rat', 'backdoor', 'reverse_shell']):
-        return 'c2_rats'
-    
-    # General malware
-    if any(keyword in rule_lower for keyword in ['malware', 'trojan', 'stealer', 'ransomware', 'botnet']):
-        return 'malware'
-    
-    return 'generic'
-
-
 def scan_all_folders_with_yara(monitored_folders, rules_path=None):
     """
     YARA-based scanning utilities for security module.
-    
-    Enhanced with comprehensive security rules for:
-    - Microsoft threats (SuspDllOwnship variants)
-    - PowerShell malware (C2 frameworks, credential theft, lateral movement)
-    - Advanced web shells (PHP, ASP.NET, JSP, file upload, reverse shell)
-    - DLL security (hijacking, injection, tampering, persistence)
     
     Phishing detection is available via scan_utils.scan_all_folders_for_phishing(monitored_folders),
     which will scan and quarantine files with phishing indicators.
@@ -814,23 +721,10 @@ def scan_all_folders_with_yara(monitored_folders, rules_path=None):
         quarantine_utils = None
 
     # Define high-risk file extensions similar to network monitor
-    # Enhanced with web shell and PowerShell extensions
     high_risk_extensions = [
         '.exe', '.dll', '.bat', '.cmd', '.ps1', '.vbs', '.js', '.wsf', '.hta', 
         '.scr', '.pif', '.reg', '.com', '.msi', '.jar', '.jnlp', '.vbe', 
-        '.wsh', '.sys', '.inf',
-        # Web shell extensions
-        '.php', '.phtml', '.php3', '.php4', '.php5', '.php7',
-        '.asp', '.aspx', '.ashx', '.asmx', '.asax', '.ascx',
-        '.jsp', '.jspx', '.jsw', '.jsv', '.jspf',
-        # Additional script extensions
-        '.psm1', '.psd1', '.ps1xml', '.psc1',
-        '.vbscript', '.js', '.jse', '.vbe',
-        '.wsf', '.wsc', '.ws', '.xml',
-        # Configuration files that can contain web shells
-        '.htaccess', '.htpasswd', '.conf', '.config', '.ini',
-        # Template files
-        '.html', '.htm', '.shtml', '.dhtml'
+        '.wsh', '.sys', '.inf'
     ]
     
     results = []
@@ -876,14 +770,19 @@ def scan_all_folders_with_yara(monitored_folders, rules_path=None):
             if root != folder:
                 folder_stats['subdirectory_count'] += 1
                 scan_stats['total_subdirectories'] += 1
-                folder_stats['subdirectories'].append(root)
+                # Add this subdirectory to our list (with a limit check)
+                if len(folder_stats['subdirectories']) < 100:
+                    folder_stats['subdirectories'].append(root)
             else:
                 # Count immediate subdirectories for folder stats
                 folder_stats['subdirectory_count'] += len(dirs)
                 scan_stats['total_subdirectories'] += len(dirs)
                 
+                # Add immediate subdirectories to our list (with a limit check)
                 for subdir in dirs:
-                    folder_stats['subdirectories'].append(os.path.join(folder, subdir))
+                    if len(folder_stats['subdirectories']) < 100:
+                        subdir_path = os.path.join(folder, subdir)
+                        folder_stats['subdirectories'].append(subdir_path)
                 
             for filename in files:
                 filepath = os.path.join(root, filename)
@@ -922,8 +821,7 @@ def scan_all_folders_with_yara(monitored_folders, rules_path=None):
                             rule_name = getattr(match, 'rule', 'Unknown rule')
                             severity = get_match_severity(match)
                             prefix = _severity_prefix(severity)
-                            threat_category = _categorize_threat(rule_name)
-                            results.append(f"{prefix} [{threat_category}] ({rule_name}): {filepath}")
+                            results.append(f"{prefix} ({rule_name}): {filepath}")
 
                         # Quarantine only critical matches
                         is_critical = highest == 'critical'
@@ -934,15 +832,6 @@ def scan_all_folders_with_yara(monitored_folders, rules_path=None):
                                 folder_stats['quarantined'] += 1
                                 scan_stats['total_quarantined'] += 1
                                 results.append(f"Quarantined critical file: {filepath}")
-                                # Confirmed malware quarantined — record for reputation
-                                try:
-                                    from security.rule_reputation import record_malware_hit
-                                    for m in matches:
-                                        rn = getattr(m, 'rule', '')
-                                        if rn:
-                                            record_malware_hit(rn)
-                                except Exception:
-                                    pass
                             except Exception as qe:
                                 logging.warning(f"Could not quarantine critical file {filepath}: {qe}")
                                 results.append(f"Could not quarantine critical file {filepath}: {qe}")

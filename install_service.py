@@ -11,21 +11,16 @@ This will:
 """
 import os
 import sys
+import subprocess
 from pathlib import Path
-from utils.subprocess_safe import safe_run, safe_list2cmdline
 
 BASE_DIR = Path(__file__).resolve().parent
 os.chdir(str(BASE_DIR))
 
 
 def run(cmd, check=True):
-    if isinstance(cmd, str):
-        raise TypeError("run() requires a list of arguments, not a shell command string")
-    if not all(isinstance(a, str) for a in cmd):
-        raise TypeError("run() arguments must be strings")
-    print(f"> {safe_list2cmdline(cmd)}")
-    result = safe_run(cmd, shell=False, capture_output=True, text=True,
-                            creationflags=0x08000000)
+    print(f"> {cmd}")
+    result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
     if result.stdout:
         print(result.stdout.strip())
     if result.stderr:
@@ -56,7 +51,7 @@ def main():
         print("[OK] pywin32 is installed")
     except ImportError:
         print("Installing pywin32...")
-        if not run([sys.executable, '-m', 'pip', 'install', 'pywin32']):
+        if not run(f'"{sys.executable}" -m pip install pywin32'):
             print("Failed to install pywin32. Please install it manually:")
             print(f'  "{sys.executable}" -m pip install pywin32')
             sys.exit(1)
@@ -64,29 +59,29 @@ def main():
         scripts_dir = os.path.join(os.path.dirname(sys.executable), 'Scripts')
         postinstall = os.path.join(scripts_dir, 'pywin32_postinstall.py')
         if os.path.exists(postinstall):
-            run([sys.executable, postinstall, '-install'])
+            run(f'"{sys.executable}" "{postinstall}" -install')
 
     # Stop existing service if running
     print("\nStopping existing service if running...")
-    run([r'C:\Windows\System32\sc.exe', 'stop', 'AntivirusCloudServer'], check=False)
+    run(r'C:\Windows\System32\sc.exe stop AntivirusCloudServer', check=False)
 
     # Remove existing service if installed
     print("\nRemoving existing service if installed...")
-    run([sys.executable, 'cloud_service.py', 'remove'], check=False)
+    run(f'"{sys.executable}" cloud_service.py remove', check=False)
 
     # Install the service
     print("\nInstalling service...")
-    if not run([sys.executable, 'cloud_service.py', 'install']):
+    if not run(f'"{sys.executable}" cloud_service.py install'):
         print("Failed to install service")
         sys.exit(1)
 
     # Set to auto-start
     print("\nSetting service to auto-start on boot...")
-    run([r'C:\Windows\System32\sc.exe', 'config', 'AntivirusCloudServer', 'start=', 'auto'])
+    run(r'C:\Windows\System32\sc.exe config AntivirusCloudServer start= auto')
 
     # Start the service
     print("\nStarting service...")
-    run([r'C:\Windows\System32\sc.exe', 'start', 'AntivirusCloudServer'])
+    run(r'C:\Windows\System32\sc.exe start AntivirusCloudServer')
 
     print("\n=== Installation Complete ===")
     print("\nThe Antivirus Cloud Server is now running as a Windows service.")

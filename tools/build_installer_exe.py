@@ -8,24 +8,22 @@ import tempfile
 from pathlib import Path
 import PyInstaller.__main__
 
-from utils.subprocess_safe import safe_run, safe_check_call
-
 base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 dist_dir = os.environ.get('ANTIVIRUS_BUILD_DIST', os.path.join(base_dir, 'dist'))
 app = os.path.join(base_dir, 'installer_app.py')
-msix = os.path.join(dist_dir, 'IsolationBytes.msix')
-cer = os.path.join(dist_dir, 'IsolationBytes.cer')
+msix = os.path.join(dist_dir, 'AntivirusServer_Store.msix')
+cer = os.path.join(dist_dir, 'soluzka.cer')
 standalone = os.path.join(dist_dir, 'antivirus_server')
-identity_msix = os.path.join(dist_dir, 'IsolationBytes_Identity.msix')
+identity_msix = os.path.join(dist_dir, 'AntivirusServer_Identity.msix')
 include_local_model = '--include-local-model' in sys.argv
 
 if not os.path.exists(msix):
-    print('IsolationBytes.msix not found at', msix)
+    print('AntivirusServer_Store.msix not found at', msix)
     print('Run "python build_config.py" first to build the MSIX.')
     sys.exit(2)
 
 if not os.path.exists(cer):
-    print('IsolationBytes.cer not found at', cer)
+    print('soluzka.cer not found at', cer)
     print('Run "python build_config.py" first.')
     sys.exit(2)
 
@@ -119,6 +117,7 @@ for launcher_name, launcher_app in (
             f'--name={launcher_name}',
             '--onefile',
             '--noconsole',
+            '--key', 'antiviruslaunch0',
             '--clean',
             '--uac-admin',
             '--noconfirm',
@@ -138,7 +137,7 @@ for launcher_name, launcher_app in (
 login_proj = os.path.join(base_dir, 'native', 'AntivirusServerLogin', 'AntivirusServerLogin.csproj')
 if os.path.exists(login_proj):
     print('Embedding website login HTML and .env into the C# launcher with heavy obfuscation...')
-    safe_run([sys.executable, os.path.join(base_dir, 'tools', 'embed_resources.py')], check=True)
+    subprocess.run([sys.executable, os.path.join(base_dir, 'tools', 'embed_resources.py')], check=True)
 
     print('Building C# Antivirus Server Login launcher...')
     login_publish = Path(tempfile.mkdtemp(prefix='antivirus_login_publish_'))
@@ -150,7 +149,7 @@ if os.path.exists(login_proj):
                 dotnet = os.path.join(os.environ.get('LOCALAPPDATA', os.path.expanduser('~')), r'Microsoft\dotnet\dotnet.exe')
         if not os.path.exists(dotnet):
             raise FileNotFoundError('dotnet SDK not found; cannot build login launcher')
-        safe_check_call([
+        subprocess.check_call([
             dotnet, 'publish', login_proj,
             '-c', 'Release',
             '-r', 'win-x64',
@@ -199,10 +198,10 @@ else:
         stage_root / 'antivirus_server',
         ignore=shutil.ignore_patterns('*.gguf'),
     )
-shutil.copy2(msix, stage_root / 'IsolationBytes.msix')
-shutil.copy2(cer, stage_root / 'IsolationBytes.cer')
+shutil.copy2(msix, stage_root / 'AntivirusServer_Store.msix')
+shutil.copy2(cer, stage_root / 'soluzka.cer')
 if os.path.exists(identity_msix):
-    shutil.copy2(identity_msix, stage_root / 'IsolationBytes_Identity.msix')
+    shutil.copy2(identity_msix, stage_root / 'AntivirusServer_Identity.msix')
 
 winrar = r'C:\Program Files\WinRAR\WinRAR.exe'
 if not os.path.exists(winrar):
@@ -213,10 +212,10 @@ sfx_fd, sfx_path = tempfile.mkstemp(prefix='antivirus_server_sfx_', suffix='.txt
 os.close(sfx_fd)
 sfx_config = Path(sfx_path)
 sfx_config.write_text(
-    'TempMode=1\n'
-    'Silent=1\n'
-    'Overwrite=1\n'
-    'Setup=Install_AntivirusServer\\Install_AntivirusServer.exe\n',
+    'TempMode=1\\n'
+    'Silent=1\\n'
+    'Overwrite=1\\n'
+    'Setup=Install_AntivirusServer\\Install_AntivirusServer.exe\\n',
     encoding='utf-8',
 )
 if os.path.exists(sfx_output):
@@ -225,8 +224,8 @@ if os.path.exists(sfx_output):
 
 payloads = [
     'Install_AntivirusServer',
-    'IsolationBytes.msix',
-    'IsolationBytes.cer',
+    'AntivirusServer_Store.msix',
+    'soluzka.cer',
     'antivirus_server',
     'Install .NET 8 SDK.exe',
     'Start Antivirus Server.exe',
@@ -241,11 +240,11 @@ for service_file in ('manage_admin_service.ps1', 'windows_admin_service.py'):
         shutil.copy2(os.path.join(base_dir, service_file), stage_root / service_file)
         payloads.append(service_file)
 if os.path.exists(identity_msix):
-    payloads.append('IsolationBytes_Identity.msix')
+    payloads.append('AntivirusServer_Identity.msix')
 
 try:
     print('Creating WinRAR self-extracting installer:', sfx_output)
-    safe_check_call([
+    subprocess.check_call([
         winrar,
         'a',
         '-sfx',

@@ -762,5 +762,29 @@
       ],
       "mentioned_paths": 0
     }
+  },
+  {
+    "timestamp": "2026-12-26T23:38:45",
+    "type": "interaction",
+    "data": {
+      "question": "Extract all IOCs from the current findings",
+      "question_type": "iocs",
+      "had_findings": false,
+      "agent_count": 2
+    }
+  },
+  {
+    "timestamp": "2026-12-26T23:38:45",
+    "type": "self_assessment",
+    "data": {
+      "question_type": "iocs",
+      "confidence": "medium",
+      "answer_length": 1351,
+      "mentioned_threats": [
+        "trojan",
+        "backdoor"
+      ],
+      "mentioned_paths": 0
+    }
   }
 ]

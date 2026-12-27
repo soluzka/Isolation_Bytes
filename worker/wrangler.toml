@@ -1,0 +1,41 @@
+# Cloudflare Worker configuration for Isolation Bytes
+# Deploy: npx wrangler deploy   (from the worker/ folder)
+# Or paste worker/src/index.js into the Cloudflare dashboard editor.
+
+name = "isolation-bytes"
+main = "src/index.js"
+compatibility_date = "2026-12-27"
+workers_dev = true
+
+[vars]
+# Service label shown in API responses.
+SERVICE_NAME = "isolation-bytes"
+# Auto-block flagged / C2 connections on heartbeat ("0" disables it).
+AUTO_BLOCK = "1"
+# Read-only dashboard GET endpoints are public when this is "1".
+# Set to "0" to require X-Api-Key for the dashboard data too.
+PUBLIC_DASHBOARD = "1"
+# Optional: proxy unmatched routes to an existing origin server (for example
+# the Flask cloud server). Leave empty to disable proxying.
+ORIGIN_URL = "https://travesti-served-delete-priest.trycloudflare.com"
+# Optional: version returned by /agent/update-check.
+AGENT_VERSION = ""
+
+# Secrets (do NOT put real values in this file):
+#   npx wrangler secret put API_KEY              # required for all agent/EDR/admin APIs
+#   npx wrangler secret put QUARANTINE_AES_KEY   # optional, for /agent/quarantine-key
+
+# Durable storage for agents, events, alerts, and commands.
+# Created with: npx wrangler kv namespace create EDR_KV
+[[kv_namespaces]]
+binding = "EDR_KV"
+id = "5ee0fa586e2542d8be43ca343764f116"
+
+# Optional custom route / domain (if the zone is on this Cloudflare account):
+# [[routes]]
+# pattern = "isolation-bytes.com/api/*"
+# zone_name = "isolation-bytes.com"
+
+# Optional observability:
+# [observability]
+# enabled = true

@@ -123,16 +123,7 @@ function showAgentInstallPrompt() {
     if (info.cmd) {
         const cmdDiv = document.createElement('div');
         cmdDiv.style.cssText = 'flex-basis:100%;margin-top:8px';
-        const labelSpan = document.createElement('span');
-        labelSpan.style.cssText = 'font-size:0.8em;color:#778da9';
-        labelSpan.textContent = info.cmdLabel || '';
-        const br = document.createElement('br');
-        const code = document.createElement('code');
-        code.style.cssText = 'background:#1a2a3a;color:#90e0ef;padding:4px 8px;border-radius:4px;font-size:0.85em;display:inline-block;margin-top:4px;user-select:all';
-        code.textContent = info.cmd;
-        cmdDiv.appendChild(labelSpan);
-        cmdDiv.appendChild(br);
-        cmdDiv.appendChild(code);
+        cmdDiv.innerHTML = '<span style="font-size:0.8em;color:#778da9">' + info.cmdLabel + '</span><br><code style="background:#1a2a3a;color:#90e0ef;padding:4px 8px;border-radius:4px;font-size:0.85em;display:inline-block;margin-top:4px;user-select:all">' + info.cmd + '</code>';
         banner.appendChild(cmdDiv);
     }
 

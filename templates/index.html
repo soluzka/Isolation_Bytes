@@ -670,12 +670,6 @@ if (stopAutoUpdatesBtn) {
 
     <script>
         // Conditional startup status panel inside the network monitoring card
-        function htmlEscape(s) {
-            if (s == null) return '';
-            return String(s).replace(/[&<>"']/g, function(m) {
-                return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m];
-            });
-        }
         (function () {
             const statusDiv = document.getElementById('conditional_startup_status');
             const mlDiv = document.getElementById('ml_models_status');
@@ -687,8 +681,8 @@ if (stopAutoUpdatesBtn) {
             function tile(value, label, highlight) {
                 const color = highlight && value ? '#e74c3c' : '#2d5f9a';
                 return `<div style="flex:1;min-width:110px;padding:8px;background:#fff;border-radius:4px;text-align:center;">
-                            <span style="display:block;font-size:1.4em;font-weight:bold;color:${color};">${htmlEscape(value)}</span>
-                            <span style="font-size:0.8em;color:#555;">${htmlEscape(label)}</span>
+                            <span style="display:block;font-size:1.4em;font-weight:bold;color:${color};">${value}</span>
+                            <span style="font-size:0.8em;color:#555;">${label}</span>
                         </div>`;
             }
 
@@ -724,10 +718,7 @@ if (stopAutoUpdatesBtn) {
 
             function renderStatus(data) {
                 window.currentConditionalStartupData = data;
-                const hasActivity = ['scanned_files', 'quarantined_files', 'blocked_threats', 'ml_detections',
-                    'ransomware_indicators', 'persistence_indicators', 'yara_suspicious', 'threats_found']
-                    .some(function (k) { return Number(data[k]) > 0; });
-                if (!data.last_run && !data.running && !data.started_at && !hasActivity) {
+                if (!data.last_run && !data.running && !data.started_at) {
                     statusDiv.innerHTML = '<p class="alert alert-info">Conditional startup has not run yet in this session.</p>';
                     renderMlModels(data.ml_models);
                     return;
@@ -735,7 +726,7 @@ if (stopAutoUpdatesBtn) {
                 const state = data.running
                     ? '<span class="status-span" style="color:#b36200;">Running...</span>'
                     : '<span class="status-span status-enabled">Idle</span>';
-                const duration = (data.duration === null || data.duration === undefined) ? '' : ` &middot; took <strong>${htmlEscape(data.duration)}s</strong>`;
+                const duration = (data.duration === null || data.duration === undefined) ? '' : ` &middot; took <strong>${data.duration}s</strong>`;
                 // While running, show when this run started and a live elapsed
                 // timer. "Last run" only gets set once the whole scan finishes.
                 let timeInfo;
@@ -744,11 +735,11 @@ if (stopAutoUpdatesBtn) {
                     if (data.started_at) {
                         const startMs = new Date(data.started_at.replace(' ', 'T')).getTime();
                         const elapsedSec = Math.floor((Date.now() - startMs) / 1000);
-                        if (elapsedSec >= 0) elapsed = ` &middot; Elapsed: <strong>${htmlEscape(elapsedSec)}s</strong>`;
+                        if (elapsedSec >= 0) elapsed = ` &middot; Elapsed: <strong>${elapsedSec}s</strong>`;
                     }
-                    timeInfo = `Started: <strong>${htmlEscape(data.started_at || 'unknown')}</strong> &middot; Last updated: <strong>${htmlEscape(data.last_updated || 'unknown')}</strong>${elapsed}`;
+                    timeInfo = `Started: <strong>${data.started_at || 'unknown'}</strong> &middot; Last updated: <strong>${data.last_updated || 'unknown'}</strong>${elapsed}`;
                 } else {
-                    timeInfo = `Last run: <strong>${htmlEscape(data.last_run || 'never')}</strong>`;
+                    timeInfo = `Last run: <strong>${data.last_run || 'never'}</strong>`;
                 }
                 let html = `<p>State: ${state} &middot; ${timeInfo}${duration}</p>
                     <div style="display:flex;flex-wrap:wrap;gap:8px;">
@@ -763,7 +754,7 @@ if (stopAutoUpdatesBtn) {
                         ${tile(data.yara_suspicious || 0, 'YARA Suspicious', true)}
                     </div>`;
                 if (data.last_error) {
-                    html += `<div class="alert alert-danger">Last error: ${htmlEscape(data.last_error)}</div>`;
+                    html += `<div class="alert alert-danger">Last error: ${data.last_error}</div>`;
                 }
                 html += `<div style="margin-top:10px;">
                     <button onclick="quarantineYaraMatches()" style="background:#c0392b;color:#fff;padding:8px 12px;border:none;border-radius:4px;cursor:pointer;">Quarantine/review ransomware &amp; persistence</button>
@@ -791,19 +782,19 @@ if (stopAutoUpdatesBtn) {
                         return r.json();
                     })
                     .then(d => {
-                        const failedInfo = d.failed && d.failed.length ? ` (failed: ${htmlEscape(d.failed.length)})` : '';
+                        const failedInfo = d.failed && d.failed.length ? ` (failed: ${d.failed.length})` : '';
                         const color = (d.count || !failedInfo) ? '#27ae60' : '#c0392b';
                         let details = '';
                         if (d.failed && d.failed.length) {
-                            const sample = d.failed.slice(0, 5).map(f => `<li>${htmlEscape(f)}</li>`).join('');
-                            const more = d.failed.length > 5 ? `<p style="color:#c0392b;font-size:0.85em;">...and ${htmlEscape(d.failed.length - 5)} more</p>` : '';
+                            const sample = d.failed.slice(0, 5).map(f => `<li>${f}</li>`).join('');
+                            const more = d.failed.length > 5 ? `<p style="color:#c0392b;font-size:0.85em;">...and ${d.failed.length - 5} more</p>` : '';
                             details = `<ul style="color:#c0392b;font-size:0.85em;margin-top:6px;">${sample}</ul>${more}`;
                         }
-                        const yaraHtml = `<span style="color:${color};">YARA quarantined ${htmlEscape(d.count)}${htmlEscape(failedInfo)}</span>${details}`;
+                        const yaraHtml = `<span style="color:${color};">YARA quarantined ${d.count}${failedInfo}</span>${details}`;
                         reviewPersistenceRansomwareFindings(yaraHtml);
                     })
                     .catch(e => {
-                        messageDiv.innerHTML = `<span style="color:#c0392b;">Error: ${htmlEscape(e.message || e)}</span>`;
+                        messageDiv.innerHTML = `<span style="color:#c0392b;">Error: ${e.message || e}</span>`;
                     });
             };
 
@@ -836,36 +827,31 @@ if (stopAutoUpdatesBtn) {
                         const failed = d.failed || 0;
                         const failedInfo = failed ? ` (failed: ${failed})` : '';
                         const color = (blocked || !failedInfo) ? '#27ae60' : '#c0392b';
-                        messageDiv.innerHTML = `<span style="color:${color};">Blocked ${htmlEscape(blocked)} threat(s) in place${htmlEscape(failedInfo)}. Files can no longer execute but remain on disk.</span>`;
+                        messageDiv.innerHTML = `<span style="color:${color};">Blocked ${blocked} threat(s) in place${failedInfo}. Files can no longer execute but remain on disk.</span>`;
                         // Refresh status after 5 seconds so the Blocked counter updates
                         setTimeout(() => loadStatus(), 5000);
                     })
                     .catch(e => {
-                        messageDiv.innerHTML = `<span style="color:#c0392b;">Error: ${htmlEscape(e.message || e)}</span>`;
+                        messageDiv.innerHTML = `<span style="color:#c0392b;">Error: ${e.message || e}</span>`;
                     });
             };
 
-            // Unblock all + Quarantine all: sends a single combined command
+            // Unblock all + Quarantine all: single command unblocks AND quarantines
             window.unblockYaraMatches = function () {
                 messageDiv.innerHTML = '<span style="color:#b36200;">Unblocking and quarantining all blocked files on agents...</span>';
-                fetch('/api/agent-unblock/findings', {
-                    method: 'POST', credentials: 'include',
-                    headers: {'Accept': 'application/json', 'Content-Type': 'application/json'},
-                    body: JSON.stringify({quarantine_after: true}),
-                    signal: AbortSignal.timeout(120000)
-                })
+                fetch('/api/agent-unblock/findings', {method: 'POST', credentials: 'include', headers: {'Accept': 'application/json'}, signal: AbortSignal.timeout(120000)})
                     .then(r => {
                         if (!r.ok) throw new Error(`HTTP ${r.status}`);
                         return r.json();
                     })
                     .then(d => {
                         const unblocked = d.unblocked || 0;
-                        const color = unblocked ? '#27ae60' : '#c0392b';
-                        messageDiv.innerHTML = `<span style="color:${color};">${htmlEscape(d.message || 'Command sent.')} Agents will unblock and quarantine all files. Refreshing in 30 seconds...</span>`;
+                        const msg = d.message || '';
+                        messageDiv.innerHTML = `<span style="color:#27ae60;">${msg} Agents will unblock and quarantine all files. Refreshing in 30 seconds...</span>`;
                         setTimeout(() => loadStatus(), 30000);
                     })
                     .catch(e => {
-                        messageDiv.innerHTML = `<span style="color:#c0392b;">Error: ${htmlEscape(e.message || e)}</span>`;
+                        messageDiv.innerHTML = `<span style="color:#c0392b;">Error: ${e.message || e}</span>`;
                     });
             };
 
@@ -899,16 +885,16 @@ if (stopAutoUpdatesBtn) {
                             }, 5000);
                         })
                         .catch(e => {
-                            messageDiv.innerHTML = prefixHtml + '<span style="color:#c0392b;">Error starting rescan: ' + htmlEscape(e.message || e) + '</span>';
+                            messageDiv.innerHTML = prefixHtml + '<span style="color:#c0392b;">Error starting rescan: ' + (e.message || e) + '</span>';
                         });
                     return;
                 }
                 let rows = findings.map((f, i) => `
                     <tr>
-                        <td><input type="checkbox" class="finding-cb" value="${htmlEscape(f.path)}" checked></td>
-                        <td title="${htmlEscape(f.path)}" style="max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${htmlEscape(f.path)}</td>
-                        <td>${htmlEscape(f.source)}</td>
-                        <td style="font-size:0.85em;">${htmlEscape(f.reason)}</td>
+                        <td><input type="checkbox" class="finding-cb" value="${f.path.replace(/"/g, '&quot;')}" checked></td>
+                        <td title="${f.path.replace(/"/g, '&quot;')}" style="max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${f.path}</td>
+                        <td>${f.source}</td>
+                        <td style="font-size:0.85em;">${f.reason}</td>
                     </tr>`).join('');
                 messageDiv.innerHTML = prefixHtml + `
                     <div style="margin-top:10px;">
@@ -948,17 +934,17 @@ if (stopAutoUpdatesBtn) {
                     }
                 })
                 .then(d => {
-                    const failedInfo = d.failed && d.failed.length ? ` (failed: ${htmlEscape(d.failed.length)})` : '';
+                    const failedInfo = d.failed && d.failed.length ? ` (failed: ${d.failed.length})` : '';
                     let details = '';
                     if (d.failed && d.failed.length) {
-                        const sample = d.failed.slice(0, 5).map(f => `<li>${htmlEscape(f)}</li>`).join('');
-                        const more = d.failed.length > 5 ? `<p style="color:#c0392b;font-size:0.85em;">...and ${htmlEscape(d.failed.length - 5)} more</p>` : '';
+                        const sample = d.failed.slice(0, 5).map(f => `<li>${f}</li>`).join('');
+                        const more = d.failed.length > 5 ? `<p style="color:#c0392b;font-size:0.85em;">...and ${d.failed.length - 5} more</p>` : '';
                         details = `<ul style="color:#c0392b;font-size:0.85em;margin-top:6px;">${sample}</ul>${more}`;
                     }
-                    messageDiv.innerHTML = `<span style="color:#27ae60;">Quarantined ${htmlEscape(d.count)}${htmlEscape(failedInfo)}</span>${details}`;
+                    messageDiv.innerHTML = `<span style="color:#27ae60;">Quarantined ${d.count}${failedInfo}</span>${details}`;
                 })
                 .catch(e => {
-                    messageDiv.innerHTML = `<span style="color:#c0392b;">Error: ${htmlEscape(e.message || e)}</span>`;
+                    messageDiv.innerHTML = `<span style="color:#c0392b;">Error: ${e.message || e}</span>`;
                 });
             };
 
@@ -979,9 +965,9 @@ if (stopAutoUpdatesBtn) {
                         if (!response.ok) throw new Error(data.error || data.message || `Server returned ${response.status}`);
                         return data;
                     })
-                    .then(data => { renderStatus(data); return data; })
+                    .then(renderStatus)
                     .catch(error => {
-                        statusDiv.innerHTML = `<div class="alert alert-warning">Could not load conditional startup status: ${htmlEscape(error.message || error)}</div>`;
+                        statusDiv.innerHTML = `<div class="alert alert-warning">Could not load conditional startup status: ${error.message || error}</div>`;
                     });
             }
 
@@ -990,42 +976,31 @@ if (stopAutoUpdatesBtn) {
                     runBtn.disabled = true;
                     const originalText = runBtn.textContent;
                     runBtn.textContent = 'Running...';
-                    messageDiv.innerHTML = '<p style="color:#b36200;">Scan started — tiles update every 5 seconds as files are scanned...</p>';
+                    messageDiv.innerHTML = '<p style="color:#b36200;">Running all scans, this can take a while...</p>';
                     fetch('/run_startup', {method: 'POST', credentials: 'include'})
                         .then(async response => {
+                            if (!response.ok) {
+                                throw new Error(`Request failed with status ${response.status}`);
+                            }
                             const text = await response.text();
-                            let data;
-                            try { data = JSON.parse(text); } catch(e) { data = {}; }
-                            if (response.status === 200 && (data.status === 'started' || data.status === 'already_running')) {
-                                // Scan is running in background — the setInterval below
-                                // will update the tiles live. Re-enable the button once
-                                // the status endpoint reports running:false.
-                                if (data.status === 'already_running') {
-                                    messageDiv.innerHTML = '<p style="color:#b36200;">A scan is already running — watching for updates...</p>';
-                                }
-                                // Give a freshly started agent at least one
-                                // heartbeat window before accepting "not running",
-                                // otherwise a worker/agent race reports completion
-                                // while the scan is still starting.
-                                const scanStartedAt = Date.now();
-                                const waitForFinish = setInterval(() => {
-                                    refreshStatus().then(d => {
-                                        if (d && !d.running && Date.now() - scanStartedAt >= 10000) {
-                                            clearInterval(waitForFinish);
-                                            runBtn.disabled = false;
-                                            runBtn.textContent = originalText;
-                                            messageDiv.innerHTML = '<p style="color:#27ae60;">Scan complete.</p>';
-                                        }
-                                    }).catch(() => {});
-                                }, 5000);
-                            } else {
-                                messageDiv.innerHTML = `<div class="alert alert-danger">Error: ${htmlEscape((data && (data.message || data.error)) || 'Unknown error')}</div>`;
-                                runBtn.disabled = false;
-                                runBtn.textContent = originalText;
+                            try {
+                                return JSON.parse(text);
+                            } catch (e) {
+                                throw new Error('Response was not valid JSON');
                             }
                         })
+                        .then(data => {
+                            if (data.success || data.status === 'success') {
+                                messageDiv.innerHTML = `<div class="alert alert-info">${data.message || 'Conditional startup completed.'}</div>`;
+                            } else {
+                                messageDiv.innerHTML = `<div class="alert alert-danger">Error: ${data.message || data.error || 'Unknown error'}</div>`;
+                            }
+                            return refreshStatus();
+                        })
                         .catch(error => {
-                            messageDiv.innerHTML = `<div class="alert alert-danger">Error: ${htmlEscape(error.message || error)}</div>`;
+                            messageDiv.innerHTML = `<div class="alert alert-danger">Error: ${error.message || error}</div>`;
+                        })
+                        .finally(() => {
                             runBtn.disabled = false;
                             runBtn.textContent = originalText;
                         });
@@ -1124,7 +1099,7 @@ if (stopAutoUpdatesBtn) {
                         document.getElementById('learn_content').value = '';
                         document.getElementById('learn_hash').value = '';
                     } catch (err) {
-                        learnResult.innerHTML = `<span style="color:#c0392b;">Error: ${htmlEscape(err.message)}</span>`;
+                        learnResult.innerHTML = `<span style="color:#c0392b;">Error: ${err.message}</span>`;
                     }
                 });
             }
@@ -1199,7 +1174,7 @@ if (stopAutoUpdatesBtn) {
                     } catch (error) {
                         waitingLine.remove();
                         const errorLine = document.createElement('p');
-                        errorLine.textContent = `Assistant error: ${htmlEscape(error.message || error)}`;
+                        errorLine.textContent = `Assistant error: ${error.message || error}`;
                         assistantMessages.appendChild(errorLine);
                     }
                 });
@@ -1267,14 +1242,14 @@ if (stopAutoUpdatesBtn) {
 
     <script>
         // Convert template values to JavaScript booleans
-        const networkMonitorRunning = JSON.parse('{{ network_monitor_running|default(false)|tojson|safe }}');
-        const folderWatcherRunning = JSON.parse('{{ folder_watcher_status|default(false)|tojson|safe }}');
-        const safeDownloaderRunning = JSON.parse('{{ safe_downloader_status|default(false)|tojson|safe }}');
-        const autoUpdatesRunning = JSON.parse('{{ auto_updates_running|default(false)|tojson|safe }}');
+        const networkMonitorRunning = {{ network_monitor_running|default(false)|tojson|safe }};
+        const folderWatcherRunning = {{ folder_watcher_status|default(false)|tojson|safe }};
+        const safeDownloaderRunning = {{ safe_downloader_status|default(false)|tojson|safe }};
+        const autoUpdatesRunning = {{ auto_updates_running|default(false)|tojson|safe }};
         const c2DetectorLowCount = parseInt('{{ c2_detector_low_count|default(0) }}') || 0;
         const c2DetectorHighCount = parseInt('{{ c2_detector_high_count|default(0) }}') || 0;
-        const scheduledScanEnabled = JSON.parse('{{ scheduled_scan_enabled|default(false)|tojson|safe }}');
-        const status = JSON.parse('{{ status|default({})|tojson|safe }}');
+        const scheduledScanEnabled = {{ scheduled_scan_enabled|default(false)|tojson|safe }};
+        const status = {{ status|default({})|tojson|safe }};
 
         // Initialize service states
         window.serviceStates = {
@@ -1435,6 +1410,7 @@ if (stopAutoUpdatesBtn) {
                 // not {status: 'success'} -- check the actual fields the backend sends.
                 if (data.success && (data.network_monitor_running || data.status === 'ENABLED')) {
                     updateTrafficStats();
+                    setInterval(updateTrafficStats, 5000); // Update every 5 seconds
                 }
                 // Always load connected agents (includes network devices)
                 updateConnectedAgents();
@@ -1444,42 +1420,18 @@ if (stopAutoUpdatesBtn) {
             }
         }
 
-        let trafficRetryAt = 0;
-        let trafficRetryTimer = null;
-
-        function scheduleTrafficRetry(delaySeconds) {
-            const delayMs = Math.max(1000, delaySeconds * 1000);
-            if (trafficRetryTimer) window.clearTimeout(trafficRetryTimer);
-            trafficRetryTimer = window.setTimeout(() => {
-                trafficRetryTimer = null;
-                trafficRetryAt = 0;
-                updateTrafficStats();
-                fetchMonitoredNetworkDirectories();
-            }, delayMs);
-        }
-
-        // Fetch JSON without hiding rate-limit responses as missing features.
+        // Fetch JSON from a URL, treating any failure (network error, 404,
+        // non-JSON body, etc.) as "not available" for that endpoint alone,
+        // instead of letting it reject and abort every other update.
         async function fetchJsonOrNotAvailable(url) {
             try {
                 const response = await fetch(url, {credentials: 'include'});
-                if (response.status === 429) {
-                    const retryAfter = Number.parseInt(response.headers.get('Retry-After') || '60', 10);
-                    const retrySeconds = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 60;
-                    trafficRetryAt = Math.max(trafficRetryAt, Date.now() + retrySeconds * 1000);
-                    scheduleTrafficRetry(retrySeconds);
-                    return {
-                        success: false,
-                        rate_limited: true,
-                        retry_after: retrySeconds,
-                        error: `Temporarily rate-limited. Retrying in ${retrySeconds} seconds.`
-                    };
-                }
                 if (!response.ok) {
-                    return { success: false, error: `Request failed (${response.status})` };
+                    return { success: false, error: 'Not implemented' };
                 }
                 return await response.json();
             } catch (error) {
-                return { success: false, error: 'Request failed: ' + (error.message || error) };
+                return { success: false, error: 'Not implemented' };
             }
         }
 
@@ -1521,21 +1473,21 @@ if (stopAutoUpdatesBtn) {
                 // Agent devices first (PCs with agent installed)
                 for (const a of agents) {
                     const statusColor = a.status === 'online' ? '#27ae60' : '#95a5a6';
-                    const statusBadge = `<span style="color:${statusColor};font-weight:bold;">${htmlEscape(a.status)}</span>`;
+                    const statusBadge = `<span style="color:${statusColor};font-weight:bold;">${a.status}</span>`;
                     const os = a.os || 'Unknown';
                     const osIcon = os.toLowerCase().includes('win') ? 'Windows' : os.toLowerCase().includes('mac') || os.toLowerCase().includes('dar') ? 'macOS' : os.toLowerCase().includes('linux') ? 'Linux' : os;
                     html += `<tr style="border-bottom:1px solid #eee;">
-                        <td style="padding:4px;"><strong>${htmlEscape(a.hostname || a.device_id)}</strong><br><small style="color:#888;">${htmlEscape(a.ip || '')}</small></td>
-                        <td style="padding:4px;color:#27ae60;font-weight:bold;">Agent (${htmlEscape(osIcon)})</td>
+                        <td style="padding:4px;"><strong>${a.hostname || a.device_id}</strong><br><small style="color:#888;">${a.ip || ''}</small></td>
+                        <td style="padding:4px;color:#27ae60;font-weight:bold;">Agent (${osIcon})</td>
                         <td style="padding:4px;">${statusBadge}</td>
-                        <td style="padding:4px;">${htmlEscape(a.cpu_usage || 0)}%</td>
-                        <td style="padding:4px;">${htmlEscape(a.mem_usage || 0)}%</td>
-                        <td style="padding:4px;">${htmlEscape(a.disk_usage || 0)}%</td>
-                        <td style="padding:4px;">${htmlEscape(a.connection_count || 0)}</td>
-                        <td style="padding:4px;">${htmlEscape(a.process_count || 0)}</td>
+                        <td style="padding:4px;">${a.cpu_usage || 0}%</td>
+                        <td style="padding:4px;">${a.mem_usage || 0}%</td>
+                        <td style="padding:4px;">${a.disk_usage || 0}%</td>
+                        <td style="padding:4px;">${a.connection_count || 0}</td>
+                        <td style="padding:4px;">${a.process_count || 0}</td>
                         <td style="padding:4px;font-size:0.8em;color:#888;">-</td>
-                        <td style="padding:4px;">${htmlEscape(a.uptime || '')}</td>
-                        <td style="padding:4px;font-size:0.8em;color:#888;">${a.last_seen ? htmlEscape(new Date(a.last_seen).toLocaleTimeString()) : ''}</td>
+                        <td style="padding:4px;">${a.uptime || ''}</td>
+                        <td style="padding:4px;font-size:0.8em;color:#888;">${a.last_seen ? new Date(a.last_seen).toLocaleTimeString() : ''}</td>
                     </tr>`;
                 }
 
@@ -1546,17 +1498,17 @@ if (stopAutoUpdatesBtn) {
                     const ports = (d.open_ports && d.open_ports.length > 0) ? d.open_ports.join(', ') : 'none';
                     const typeColor = dtype === 'Unknown' ? '#888' : '#2980b9';
                     html += `<tr style="border-bottom:1px solid #eee;">
-                        <td style="padding:4px;"><strong>${htmlEscape(name)}</strong><br><small style="color:#888;">${htmlEscape(d.ip)}</small></td>
-                        <td style="padding:4px;color:${typeColor};font-weight:bold;">${htmlEscape(dtype)}</td>
+                        <td style="padding:4px;"><strong>${name}</strong><br><small style="color:#888;">${d.ip}</small></td>
+                        <td style="padding:4px;color:${typeColor};font-weight:bold;">${dtype}</td>
                         <td style="padding:4px;"><span style="color:#27ae60;font-weight:bold;">discovered</span></td>
                         <td style="padding:4px;color:#888;">-</td>
                         <td style="padding:4px;color:#888;">-</td>
                         <td style="padding:4px;color:#888;">-</td>
                         <td style="padding:4px;color:#888;">-</td>
                         <td style="padding:4px;color:#888;">-</td>
-                        <td style="padding:4px;font-size:0.8em;">${htmlEscape(ports)}</td>
+                        <td style="padding:4px;font-size:0.8em;">${ports}</td>
                         <td style="padding:4px;color:#888;">-</td>
-                        <td style="padding:4px;font-size:0.8em;color:#888;">${htmlEscape(d.discovered_by || '')}</td>
+                        <td style="padding:4px;font-size:0.8em;color:#888;">${d.discovered_by || ''}</td>
                     </tr>`;
                 }
 
@@ -1570,7 +1522,6 @@ if (stopAutoUpdatesBtn) {
         async function updateTrafficStats() {
             const monitoringEnabled = window.serviceStates?.networkMonitorRunning ?? networkMonitorRunning;
             if (monitoringEnabled === false) return;
-            if (Date.now() < trafficRetryAt) return;
 
             try {
                 const [trafficData, c2Data, directoriesData, liveConnectionsData] = await Promise.all([
@@ -1628,11 +1579,7 @@ if (stopAutoUpdatesBtn) {
             }
 
             if (!data || !data.success || !Array.isArray(data.connections)) {
-                container.innerHTML = `<p>${htmlEscape(
-                    data && data.rate_limited
-                        ? data.error
-                        : 'Connection data not available.'
-                )}</p>`;
+                container.innerHTML = '<p>Connection data not available.</p>';
                 return;
             }
 
@@ -1656,16 +1603,16 @@ if (stopAutoUpdatesBtn) {
                 </tr></thead><tbody>`;
             for (const c of established.slice(0, 200)) {
                 const rowStyle = c.flagged ? 'background:#fdecea;' : '';
-                const escapedIp = htmlEscape(c.remote_ip);
+                const escapedIp = String(c.remote_ip).replace(/'/g, "\\'");
                 const actionBtn = c.blocked
                     ? `<button type="button" onclick="unblockConnectionIp('${escapedIp}')" style="background:#7f8c8d;color:#fff;border:none;padding:3px 8px;border-radius:3px;cursor:pointer;">Unblock</button>`
                     : `<button type="button" onclick="blockConnectionIp('${escapedIp}')" style="background:#c0392b;color:#fff;border:none;padding:3px 8px;border-radius:3px;cursor:pointer;">Block</button>`;
                 html += `<tr style="${rowStyle}border-bottom:1px solid #eee;">
-                    <td style="padding:4px;">${htmlEscape(c.process || 'Unknown')}</td>
-                    <td style="padding:4px;">${htmlEscape(c.remote_ip)}:${htmlEscape(c.remote_port || '')}</td>
-                    <td style="padding:4px;">${htmlEscape(c.protocol)}</td>
-                    <td style="padding:4px;">${htmlEscape(c.status || '')}${c.blocked ? ' <strong>(BLOCKED)</strong>' : ''}</td>
-                    <td style="padding:4px;">${c.flagged ? htmlEscape(c.flag_reason || 'Flagged') : ''}</td>
+                    <td style="padding:4px;">${c.process || 'Unknown'}</td>
+                    <td style="padding:4px;">${c.remote_ip}:${c.remote_port || ''}</td>
+                    <td style="padding:4px;">${c.protocol}</td>
+                    <td style="padding:4px;">${c.status || ''}${c.blocked ? ' <strong>(BLOCKED)</strong>' : ''}</td>
+                    <td style="padding:4px;">${c.flagged ? (c.flag_reason || 'Flagged') : ''}</td>
                     <td style="padding:4px;">${actionBtn}</td>
                 </tr>`;
             }
@@ -1730,11 +1677,11 @@ if (stopAutoUpdatesBtn) {
                 
                 statusDiv.innerHTML = `
                     <p><strong>Status:</strong> <span class="${status.enabled ? 'enabled' : 'disabled'}">${status.enabled ? 'ENABLED' : 'DISABLED'}</span></p>
-                    <p><strong>Last Scan:</strong> ${htmlEscape(status.last_scan)}</p>
-                    <p><strong>Total Monitored:</strong> ${htmlEscape(totalDirsCount)} directories</p>
-                    <p><strong>Root Directories:</strong> ${htmlEscape(rootDirsCount)}</p>
-                    <p><strong>Subdirectories:</strong> ${htmlEscape(subdirCount)}</p>
-                    <p><strong>Total Files Monitored:</strong> ${htmlEscape(status.total_files_monitored || 0)}</p>
+                    <p><strong>Last Scan:</strong> ${status.last_scan}</p>
+                    <p><strong>Total Monitored:</strong> ${totalDirsCount} directories</p>
+                    <p><strong>Root Directories:</strong> ${rootDirsCount}</p>
+                    <p><strong>Subdirectories:</strong> ${subdirCount}</p>
+                    <p><strong>Total Files Monitored:</strong> ${status.total_files_monitored || 0}</p>
                 `;
                 directoriesContainer.appendChild(statusDiv);
                 
@@ -1792,16 +1739,16 @@ if (stopAutoUpdatesBtn) {
                         const statusClass = dir.exists && dir.accessible ? 'directory-active' : 'directory-inactive';
                         const statusIcon = dir.exists && dir.accessible ? '✓' : '⚠️';
                         
-                        li.innerHTML = `<span class="${statusClass}">${statusIcon}</span> ${htmlEscape(dir.path)}`;
-
+                        li.innerHTML = `<span class="${statusClass}">${statusIcon}</span> ${dir.path}`;
+                        
                         // Create detailed information div with enhanced data
                         if (dir.exists && dir.accessible) {
                             const detailsDiv = document.createElement('div');
                             detailsDiv.className = 'directory-details';
                             detailsDiv.innerHTML = `
-                                <span class="file-count">Files: ${htmlEscape(dir.file_count || 0)}</span>
-                                ${dir.subdirectory_count !== undefined ? `<span class="subdir-count">Subdirectories: ${htmlEscape(dir.subdirectory_count)}</span>` : ''}
-                                ${dir.high_risk_files > 0 ? `<span class="high-risk-files">High-risk files: ${htmlEscape(dir.high_risk_files)}</span>` : ''}
+                                <span class="file-count">Files: ${dir.file_count || 0}</span>
+                                ${dir.subdirectory_count !== undefined ? `<span class="subdir-count">Subdirectories: ${dir.subdirectory_count}</span>` : ''}
+                                ${dir.high_risk_files > 0 ? `<span class="high-risk-files">High-risk files: ${dir.high_risk_files}</span>` : ''}
                             `;
                             
                             // Add subdirectories if available
@@ -1852,11 +1799,7 @@ if (stopAutoUpdatesBtn) {
                     directoriesContainer.innerHTML += '<p>No directories currently being monitored.</p>';
                 }
             } else {
-                directoriesContainer.innerHTML = `<p>${htmlEscape(
-                    data && data.rate_limited
-                        ? data.error
-                        : 'Error loading monitored directories.'
-                )}</p>`;
+                directoriesContainer.innerHTML = '<p>Error loading monitored directories.</p>';
             }
         }
         
@@ -1869,10 +1812,7 @@ if (stopAutoUpdatesBtn) {
             if (trafficContent) {
                 if (!trafficData || trafficData.error || trafficData.success === false) {
                     const message = (trafficData && trafficData.error) || 'Not available';
-                    const label = trafficData && trafficData.rate_limited
-                        ? 'Traffic statistics temporarily rate-limited'
-                        : 'Traffic statistics unavailable';
-                    trafficContent.innerHTML = `<div class="alert alert-warning">${label}: ${htmlEscape(message)}</div>`;
+                    trafficContent.innerHTML = `<div class="alert alert-warning">Traffic statistics unavailable: ${message}</div>`;
                     return;
                 }
 
@@ -1890,10 +1830,10 @@ if (stopAutoUpdatesBtn) {
                         <div class="col-md-6">
                             <h4>Connection Summary</h4>
                             <ul class="list-group">
-                                <li class="list-group-item">Total Connections: <strong>${htmlEscape(trafficData.total_connections)}</strong></li>
-                                <li class="list-group-item">Active IPs: <strong>${htmlEscape(trafficData.active_ips ? trafficData.active_ips.length : 0)}</strong></li>
-                                <li class="list-group-item">Inbound Traffic: <strong>${htmlEscape(formatBytes(trafficData.inbound))}</strong></li>
-                                <li class="list-group-item">Outbound Traffic: <strong>${htmlEscape(formatBytes(trafficData.outbound))}</strong></li>
+                                <li class="list-group-item">Total Connections: <strong>${trafficData.total_connections}</strong></li>
+                                <li class="list-group-item">Active IPs: <strong>${trafficData.active_ips ? trafficData.active_ips.length : 0}</strong></li>
+                                <li class="list-group-item">Inbound Traffic: <strong>${formatBytes(trafficData.inbound)}</strong></li>
+                                <li class="list-group-item">Outbound Traffic: <strong>${formatBytes(trafficData.outbound)}</strong></li>
                             </ul>
                         </div>
                         <div class="col-md-6">
@@ -1903,14 +1843,14 @@ if (stopAutoUpdatesBtn) {
 
                 // Add protocol information
                 for (const [protocol, count] of Object.entries(trafficData.protocols || {})) {
-                    html += `<li class="list-group-item">${htmlEscape(protocol)}: <strong>${htmlEscape(count)}</strong></li>`;
+                    html += `<li class="list-group-item">${protocol}: <strong>${count}</strong></li>`;
                 }
 
                 html += `
                             </ul>
                         </div>
                     </div>
-                    <h4 class="mt-3">All Running Processes (${htmlEscape(trafficData.process_count || 0)} total)</h4>
+                    <h4 class="mt-3">All Running Processes (${trafficData.process_count || 0} total)</h4>
                     <table class="table table-striped" style="font-size:0.85em;">
                         <thead>
                             <tr>
@@ -1933,14 +1873,14 @@ if (stopAutoUpdatesBtn) {
                 for (const proc of allProcs.slice(0, 200)) {
                     html += `
                         <tr>
-                            <td>${htmlEscape(proc.pid || '')}</td>
-                            <td>${htmlEscape(proc.name || 'Unknown')}</td>
-                            <td>${htmlEscape(proc.username || '')}</td>
-                            <td>${htmlEscape((proc.cpu_percent || 0).toFixed(1))}</td>
-                            <td>${htmlEscape((proc.memory_percent || 0).toFixed(1))}</td>
-                            <td>${htmlEscape(proc.status || '')}</td>
-                            <td>${htmlEscape(proc.connections || 0)}</td>
-                            <td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;">${htmlEscape(proc.exe || proc.cmdline || '')}</td>
+                            <td>${proc.pid || ''}</td>
+                            <td>${proc.name || 'Unknown'}</td>
+                            <td>${proc.username || ''}</td>
+                            <td>${(proc.cpu_percent || 0).toFixed(1)}</td>
+                            <td>${(proc.memory_percent || 0).toFixed(1)}</td>
+                            <td>${proc.status || ''}</td>
+                            <td>${proc.connections || 0}</td>
+                            <td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;">${proc.exe || proc.cmdline || ''}</td>
                         </tr>
                     `;
                 }
@@ -1971,9 +1911,9 @@ if (stopAutoUpdatesBtn) {
                     for (const conn of c2Data.suspicious_connections) {
                         html += `
                             <tr class="malicious-request">
-                                <td>${htmlEscape(conn.process)}</td>
-                                <td>${htmlEscape(conn.remote_ip)}:${htmlEscape(conn.remote_port)}</td>
-                                <td>${htmlEscape(conn.reason)}</td>
+                                <td>${conn.process}</td>
+                                <td>${conn.remote_ip}:${conn.remote_port}</td>
+                                <td>${conn.reason}</td>
                             </tr>
                         `;
                     }
@@ -1992,10 +1932,6 @@ if (stopAutoUpdatesBtn) {
         function fetchMonitoredNetworkDirectories() {
             fetch('/get_network_monitored_directories')
                 .then(async response => {
-                    if (response.status === 429) {
-                        const retryAfter = Number.parseInt(response.headers.get('Retry-After') || '60', 10);
-                        scheduleTrafficRetry(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 60);
-                    }
                     if (!response.ok) {
                         throw new Error(`Request failed with status ${response.status}`);
                     }
@@ -2024,7 +1960,7 @@ if (stopAutoUpdatesBtn) {
             startTrafficMonitoring();
             updateTrafficStats();
             if (!window.trafficStatsInterval) {
-                window.trafficStatsInterval = setInterval(updateTrafficStats, 15000);
+                window.trafficStatsInterval = setInterval(updateTrafficStats, 3000);
             }
             fetchMonitoredNetworkDirectories();
         });
@@ -2349,6 +2285,7 @@ if (stopAutoUpdatesBtn) {
                 <a href="/hash-lookup" style="display:block;padding:0.5em 1em;text-decoration:none;color:#2c3e50;border-bottom:1px solid #eee;">Hash Lookup</a>
                 <a href="/kill-switch" style="display:block;padding:0.5em 1em;text-decoration:none;color:#2c3e50;border-bottom:1px solid #eee;">Kill Switch</a>
                 <a href="/custom-scan" style="display:block;padding:0.5em 1em;text-decoration:none;color:#2c3e50;border-bottom:1px solid #eee;">Custom Scan</a>
+                <a href="/edr" style="display:block;padding:0.5em 1em;text-decoration:none;color:#2c3e50;border-bottom:1px solid #eee;">Cloud EDR Scanner</a>
                 <a href="/scan-report" style="display:block;padding:0.5em 1em;text-decoration:none;color:#2c3e50;border-bottom:1px solid #eee;">Report</a>
             </div>
         </details>
@@ -2373,10 +2310,18 @@ if (stopAutoUpdatesBtn) {
             </div>
         </details>
 
-        <a href="/settings" style="display:inline-block;padding:0.5em 1em;background:#7f8c8d;color:#fff;border-radius:5px;text-decoration:none;">Settings</a>
+        <details style="display:inline-block;vertical-align:top;margin-right:0.5em;">
+            <summary style="cursor:pointer;padding:0.5em 1em;background:#16a085;color:#fff;border-radius:5px;">Quarantine</summary>
+            <div style="background:#fff;border:1px solid #ccc;border-radius:5px;position:absolute;z-index:1000;min-width:180px;">
+                <a href="/quarantine" style="display:block;padding:0.5em 1em;text-decoration:none;color:#2c3e50;border-bottom:1px solid #eee;">Manage Quarantine</a>
+                <a href="/quarantine/list" style="display:block;padding:0.5em 1em;text-decoration:none;color:#2c3e50;border-bottom:1px solid #eee;">List Quarantine</a>
+                <a href="/quarantine-manage" style="display:block;padding:0.5em 1em;text-decoration:none;color:#2c3e50;border-bottom:1px solid #eee;">Manage Quarantine</a>
+            </div>
+        </details>
+
+        <a href="/edr" style="display:inline-block;padding:0.5em 1em;background:#1f6f8b;color:#fff;border-radius:5px;text-decoration:none;margin-left:0.5em;">Cloud EDR</a>
+        <a href="/settings" style="display:inline-block;padding:0.5em 1em;background:#7f8c8d;color:#fff;border-radius:5px;text-decoration:none;margin-left:0.5em;">Settings</a>
         <a href="/logs" style="display:inline-block;padding:0.5em 1em;background:#7f8c8d;color:#fff;border-radius:5px;text-decoration:none;margin-left:0.5em;">Logs</a>
-        <a href="/voice-assistant" style="display:inline-block;padding:0.5em 1em;background:#8e44ad;color:#fff;border-radius:5px;text-decoration:none;margin-left:0.5em;font-weight:bold;">Voice Repair</a>
-        <a href="/voice-assistant#pairBtn" style="display:inline-block;padding:0.5em 1em;background:#16a085;color:#fff;border-radius:5px;text-decoration:none;margin-left:0.5em;font-weight:bold;">Connect PC Automatically</a>
         <a href="/break-the-cycle" style="display:inline-block;padding:0.5em 1em;background:#c0392b;color:#fff;border-radius:5px;text-decoration:none;margin-left:0.5em;font-weight:bold;">BREAK THE CYCLE</a>
     </nav>
     </div>
@@ -2392,14 +2337,6 @@ if (stopAutoUpdatesBtn) {
             <button type="submit" class="btn btn-sm btn-danger">Stop</button>
         </form>
         <a href="/scan_all/latest" class="btn btn-sm btn-info" style="text-decoration:none;">Latest Result</a>
-    </div>
-
-    <div style="margin:1em 0;padding:1em;background:#e8f8f5;border:1px solid #16a085;border-radius:6px;">
-        <b style="color:#117864;">Connect this PC automatically</b>
-        <span style="color:#555;margin-left:.5em;">Pair the installed agent and use Voice Assistant from this dashboard.</span>
-        <button type="button" id="indexPairBtn" class="btn btn-sm" style="background:#16a085;color:#fff;margin-left:.75em;">Generate code and connect</button>
-        <a href="/voice-assistant" class="btn btn-sm" style="background:#8e44ad;color:#fff;text-decoration:none;">Open Voice Assistant</a>
-        <span id="indexPairStatus" style="display:block;margin-top:.5em;color:#555;"></span>
     </div>
 
     {% if yara_scan_results %}
@@ -2431,49 +2368,12 @@ if (stopAutoUpdatesBtn) {
     </div>
 
     <script>
-        (function () {
-            const pairButton = document.getElementById('indexPairBtn');
-            const pairStatus = document.getElementById('indexPairStatus');
-            const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || '';
-            if (!pairButton || !pairStatus) return;
-
-            pairButton.addEventListener('click', async function () {
-                pairButton.disabled = true;
-                pairStatus.textContent = 'Generating pairing code and starting the agent...';
-                try {
-                    const response = await fetch('/api/agent/pairing-code', {
-                        method: 'POST',
-                        credentials: 'include',
-                        headers: { 'X-CSRF-Token': csrfToken }
-                    });
-                    const data = await response.json();
-                    if (!response.ok || !data.code) {
-                        throw new Error(data.error || 'Could not generate a pairing code');
-                    }
-                    window.location.href = 'isolationbytes://pair/' + encodeURIComponent(data.code);
-                    pairStatus.textContent = 'The installed agent was launched. It should pair and begin heartbeats automatically.';
-                    window.setTimeout(function () {
-                        pairStatus.innerHTML += ' <a href="/install?pair_code=' +
-                            encodeURIComponent(data.code) +
-                            '" style="color:#117864;text-decoration:underline;">Open the install page to finish pairing</a>.';
-                    }, 2000);
-                } catch (error) {
-                    pairStatus.textContent = error.message;
-                } finally {
-                    pairButton.disabled = false;
-                }
-            });
-        }());
-
-    </script>
-
-    <script>
         // Global variables for service states
         window.serviceStates = {
-            networkMonitorRunning: JSON.parse('{{ network_monitor_running|default(false)|tojson|safe }}'),
-            folderWatcherRunning: JSON.parse('{{ folder_watcher_status|default(false)|tojson|safe }}'),
-            safeDownloaderRunning: JSON.parse('{{ safe_downloader_status|default(false)|tojson|safe }}'),
-            autoUpdatesRunning: JSON.parse('{{ auto_updates_running|default(false)|tojson|safe }}')
+            networkMonitorRunning: {{ network_monitor_running|default(false)|tojson|safe }},
+            folderWatcherRunning: {{ folder_watcher_status|default(false)|tojson|safe }},
+            safeDownloaderRunning: {{ safe_downloader_status|default(false)|tojson|safe }},
+            autoUpdatesRunning: {{ auto_updates_running|default(false)|tojson|safe }}
         };
 
         // Function to update button states
@@ -2565,9 +2465,9 @@ if (stopAutoUpdatesBtn) {
                     } else {
                         filesDiv.innerHTML = data.files.map(file => `
                             <div style="margin: 0.5em 0; padding: 0.5em; border-left: 3px solid #e74c3c;">
-                                <span style="color: #e74c3c;"><strong>${htmlEscape(file.filename)}</strong></span>
-                                <span style="margin-left: 1em;">${htmlEscape(file.details)}</span>
-                                <span style="margin-left: 1em;">${htmlEscape(new Date(file.timestamp).toLocaleString())}</span>
+                                <span style="color: #e74c3c;"><strong>${file.filename}</strong></span>
+                                <span style="margin-left: 1em;">${file.details}</span>
+                                <span style="margin-left: 1em;">${new Date(file.timestamp).toLocaleString()}</span>
                             </div>
                         `).join('');
                     }
@@ -2595,21 +2495,21 @@ if (stopAutoUpdatesBtn) {
                     } else {
                         entriesDiv.innerHTML = data.log_entries.map(entry => `
                             <div style="margin: 0.5em 0; padding: 0.5em; border-left: 3px solid ${
-                                entry.level === 'ERROR' ? '#e74c3c' :
-                                entry.level === 'WARNING' ? '#f1c40f' :
+                                entry.level === 'ERROR' ? '#e74c3c' : 
+                                entry.level === 'WARNING' ? '#f1c40f' : 
                                 '#27ae60'
                             };">
                                 <span style="color: ${
-                                    entry.level === 'ERROR' ? '#e74c3c' :
-                                    entry.level === 'WARNING' ? '#f1c40f' :
+                                    entry.level === 'ERROR' ? '#e74c3c' : 
+                                    entry.level === 'WARNING' ? '#f1c40f' : 
                                     '#27ae60'
-                                };"><strong>${htmlEscape(entry.timestamp)}</strong></span>
+                                };"><strong>${entry.timestamp}</strong></span>
                                 <span style="margin-left: 1em; color: ${
-                                    entry.level === 'ERROR' ? '#e74c3c' :
-                                    entry.level === 'WARNING' ? '#f1c40f' :
+                                    entry.level === 'ERROR' ? '#e74c3c' : 
+                                    entry.level === 'WARNING' ? '#f1c40f' : 
                                     '#27ae60'
-                                };">[${htmlEscape(entry.level)}]</span>
-                                <span style="margin-left: 1em;">${htmlEscape(entry.message)}</span>
+                                };">[${entry.level}]</span>
+                                <span style="margin-left: 1em;">${entry.message}</span>
                             </div>
                         `).join('');
                     }
@@ -2637,19 +2537,19 @@ if (stopAutoUpdatesBtn) {
                     statusDiv.innerHTML = `
                         <div style="margin: 0.5em 0; padding: 0.5em; border-left: 3px solid #3498db;">
                             <span style="color: #3498db;"><strong>Status:</strong></span>
-                            <span style="margin-left: 1em;">${htmlEscape(data.status)}</span>
-                            <span style="margin-left: 1em;">Last scan: ${htmlEscape(new Date(data.last_scan_time).toLocaleString())}</span>
+                            <span style="margin-left: 1em;">${data.status}</span>
+                            <span style="margin-left: 1em;">Last scan: ${new Date(data.last_scan_time).toLocaleString()}</span>
                         </div>
                     `;
-
+                    
                     if (data.blocked_downloads.length === 0) {
                         downloadsDiv.innerHTML = '<p>No blocked downloads.</p>';
                     } else {
                         downloadsDiv.innerHTML = data.blocked_downloads.map(download => `
                             <div style="margin: 0.5em 0; padding: 0.5em; border-left: 3px solid #e74c3c;">
-                                <span style="color: #e74c3c;"><strong>${htmlEscape(download.url)}</strong></span>
-                                <span style="margin-left: 1em;">${htmlEscape(download.reason)}</span>
-                                <span style="margin-left: 1em;">${htmlEscape(new Date(download.timestamp).toLocaleString())}</span>
+                                <span style="color: #e74c3c;"><strong>${download.url}</strong></span>
+                                <span style="margin-left: 1em;">${download.reason}</span>
+                                <span style="margin-left: 1em;">${new Date(download.timestamp).toLocaleString()}</span>
                             </div>
                         `).join('');
                     }
@@ -2747,33 +2647,25 @@ if (stopAutoUpdatesBtn) {
             document.body.appendChild(banner);
 
             document.getElementById('ib_install_agent').onclick = function() {
-                // Download the packaged Windows agent.
+                // Download the agent script
                 const a = document.createElement('a');
-                a.href = '/download/IsolationBytesAgent.exe';
-                a.download = 'IsolationBytesAgent.exe';
+                a.href = '/download/standalone_agent.py';
+                a.download = 'standalone_agent.py';
                 document.body.appendChild(a);
                 a.click();
                 document.body.removeChild(a);
 
-                // Download the Windows launcher that installs logon startup.
+                // Download the launcher script
                 const a2 = document.createElement('a');
-                a2.href = '/download/start_agent.bat';
-                a2.download = 'start_agent.bat';
+                a2.href = '/download/universal_launcher.py';
+                a2.download = 'universal_launcher.py';
                 document.body.appendChild(a2);
                 a2.click();
                 document.body.removeChild(a2);
 
-                // Also provide the universal shell launcher.
-                const a3 = document.createElement('a');
-                a3.href = '/download/start_agent.sh';
-                a3.download = 'start_agent.sh';
-                document.body.appendChild(a3);
-                a3.click();
-                document.body.removeChild(a3);
-
                 banner.innerHTML = `
-                    <div style="font-size:14px;font-weight:600;margin-bottom:8px;color:#90e0ef;">Agent EXE Downloaded</div>
-                    <div style="font-size:13px;margin-bottom:12px;color:#a9b5c4;">When the browser finishes downloading <strong>IsolationBytesAgent.exe</strong>, click <strong>Open</strong> or <strong>Run</strong> in the download prompt. If your browser does not offer that button, open your Downloads folder and run <strong>start_agent.bat</strong> on Windows, or <strong>start_agent.sh</strong> from a shell. Pass the pairing code when prompted; the agent will save the device credential and configure itself to start automatically at login.</div>
+                    <div style="font-size:14px;font-weight:600;margin-bottom:8px;color:#90e0ef;">Files Downloaded</div>
+                    <div style="font-size:13px;margin-bottom:12px;color:#a9b5c4;">Open a terminal in your Downloads folder and run:<br><code style="background:#0b1321;padding:4px 8px;border-radius:4px;color:#90e0ef;font-size:12px;">pythonw standalone_agent.py --server https://isolation-bytes.com --key {{ cloud_api_key }} --background --auto-start</code></div>
                     <button id="ib_ok_agent" style="background:#415a77;color:#fff;border:none;padding:8px 16px;border-radius:6px;cursor:pointer;font-size:13px;">Got it</button>
                 `;
                 document.getElementById('ib_ok_agent').onclick = function() {

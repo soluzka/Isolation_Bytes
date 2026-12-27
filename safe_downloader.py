@@ -11,118 +11,11 @@ import shutil
 from file_crypto import encrypt_file
 from scan_utils import scan_file_for_viruses
 from utils.extract import _safe_members
-import ipaddress
-import re
-import socket
-from urllib.parse import urlparse, urljoin
 
 def get_basedir():
     if getattr(sys, 'frozen', False):
         return os.path.dirname(sys.executable)
     return os.path.dirname(os.path.abspath(__file__))
-
-
-def _is_safe_url(url):
-    """Validate that a URL is safe for server-side fetching.
-
-    Blocks non-HTTP(S) schemes, embedded credentials, and any host that is a
-    private/loopback/link-local/multicast/reserved IP or that resolves to one.
-    """
-    try:
-        parsed = urlparse(url)
-    except Exception:
-        return False
-    if parsed.scheme not in ('http', 'https'):
-        return False
-    if parsed.username is not None or parsed.password is not None:
-        return False
-    host = parsed.hostname
-    if not host:
-        return False
-    host = host.lower().strip()
-    # Reject common loopback/localhost names
-    if host in ('localhost', '127.0.0.1', '::1', '0.0.0.0'):
-        return False
-    # Reject literal IP addresses with private/restricted scopes
-    try:
-        addr = ipaddress.ip_address(host)
-        if (addr.is_private or addr.is_loopback or addr.is_link_local or
-                addr.is_multicast or addr.is_reserved or addr.is_unspecified):
-            return False
-    except ValueError:
-        pass  # Not a literal IP; fall through to DNS check
-
-    # Reject hostnames whose DNS resolution currently points to internal IPs.
-    # This is best-effort (DNS rebinding can still bypass it), so callers should
-    # also avoid following unchecked redirects.
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except socket.gaierror:
-        return False
-    for _, _, _, _, sockaddr in infos:
-        try:
-            addr = ipaddress.ip_address(sockaddr[0])
-            if (addr.is_private or addr.is_loopback or addr.is_link_local or
-                    addr.is_multicast or addr.is_reserved or addr.is_unspecified):
-                return False
-        except ValueError:
-            continue
-    return True
-
-
-def _is_same_origin(url1, url2):
-    """Return True if two URLs share scheme, host, and port."""
-    try:
-        a, b = urlparse(url1), urlparse(url2)
-        port_a = a.port or (443 if a.scheme == 'https' else 80)
-        port_b = b.port or (443 if b.scheme == 'https' else 80)
-        return (a.scheme and a.scheme == b.scheme and
-                a.hostname and a.hostname == b.hostname and
-                port_a == port_b)
-    except Exception:
-        return False
-
-
-def _safe_filename(name):
-    """Sanitize a filename derived from a URL/path."""
-    if not isinstance(name, str):
-        name = str(name)
-    name = name.replace('\x00', '')
-    name = os.path.basename(name.replace('/', os.sep).replace('\\', os.sep))
-    if name in ('', '.', '..') or '..' in name:
-        name = 'download'
-    name = re.sub(r'[^A-Za-z0-9_.\-]', '_', name)
-    if not name:
-        name = 'download'
-    return name[:120]
-
-
-def _sanitize_url(url):
-    """Validate a URL for safe server-side fetching and return it.
-
-    Acts as a CodeQL-recognized sanitizer: the returned URL has been verified
-    to use HTTP(S), carry no embedded credentials, and point at a host that is
-    not a private/loopback/link-local/multicast/reserved address (both as a
-    literal IP and via DNS resolution). Raises ValueError if unsafe.
-    """
-    if not _is_safe_url(url):
-        raise ValueError(f'Unsafe or invalid URL: {url}')
-    return url
-
-
-def _safe_get(url, max_redirects=5):
-    """Fetch a URL after validation and with explicit redirect validation."""
-    current = _sanitize_url(url)
-    for _ in range(max_redirects):
-        r = requests.get(current, stream=True, timeout=60, allow_redirects=False)  # codeql[py/full-ssrf]
-        if r.is_redirect:
-            location = r.headers.get('Location')
-            if not location:
-                return r
-            current = _sanitize_url(urljoin(current, location))
-            continue
-        return r
-    raise ValueError(f'Too many redirects from {url}')
 
 
 def extract_archive(filepath, extract_dir):
@@ -148,16 +41,15 @@ def download_and_scan(url, encrypted_output=None, encrypted_folder=None):
         encrypted_folder = os.environ.get('ENCRYPTED_FOLDER') or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'encrypted')
     os.makedirs(encrypted_folder, exist_ok=True)
     url_path = url.split('?')[0]
-    name = _safe_filename(os.path.basename(url_path) or 'download')
+    name = os.path.basename(url_path) or 'download'
+    if not name:
+        name = 'download'
     if not encrypted_output:
         encrypted_output = os.path.join(encrypted_folder, f'{name}.enc')
-    encrypted_output = os.path.abspath(encrypted_output)
-    if '\x00' in encrypted_output:
-        raise ValueError('encrypted_output contains null bytes')
     temp_dir = tempfile.mkdtemp(prefix='safe_downloader_')
     try:
         download_path = os.path.join(temp_dir, name)
-        r = _safe_get(url)
+        r = requests.get(url, stream=True, timeout=60)
         r.raise_for_status()
         with open(get_resource_path(os.path.join(download_path)), 'wb') as f:
             for chunk in r.iter_content(chunk_size=8192):
@@ -242,18 +134,11 @@ def main():
         if not download_url:
             # print('No download URL returned from API.')  # Removed to reduce spam
             sys.exit(1)
-        # The encrypted file URL must come from the same API server we just
-        # authenticated to, otherwise a malicious/compromised API could drive
-        # SSRF or exfiltration.
-        if not _is_same_origin(download_url, args.api_url):
-            logging.error(f"Download URL does not match API origin: {download_url}")
-            sys.exit(1)
         logging.info(f"Downloading encrypted file from {download_url}")
         r = requests.get(download_url, stream=True, timeout=60)
         if r.status_code == 200:
             temp_dir = tempfile.mkdtemp(prefix='safe_downloader_')
-            name = _safe_filename(urlparse(download_url).path or 'download.enc')
-            download_path = os.path.join(temp_dir, name)
+            download_path = os.path.join(temp_dir, os.path.basename(download_url))
             with open(get_resource_path(os.path.join(download_path)), 'wb') as f:
                 for chunk in r.iter_content(chunk_size=8192):
                     f.write(chunk)

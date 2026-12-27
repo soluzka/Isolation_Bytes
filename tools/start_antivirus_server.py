@@ -1,13 +1,9 @@
 """Decorated GUI launcher that always opens the secure login first."""
 import os
+import subprocess
 import sys
 import tkinter as tk
 from tkinter import ttk
-
-_PARENT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if _PARENT_DIR not in sys.path:
-    sys.path.insert(0, _PARENT_DIR)
-from utils.subprocess_safe import safe_popen
 
 
 def _find_login_exe():
@@ -33,7 +29,7 @@ def open_login():
     if not os.path.exists(login):
         tk.messagebox.showerror('Error', 'Isolation Bytes Login not found. Please run the installer.')
         return
-    safe_popen([login], creationflags=0x08000000)
+    subprocess.Popen([login], creationflags=0x08000000)
 
 
 def main():

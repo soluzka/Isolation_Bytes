@@ -26,6 +26,8 @@ PIPE_NAME = r"\\.\pipe\AntivirusProtectedAdmin"
 PROTOCOL_VERSION = 1
 MAX_REQUEST_BYTES = 64 * 1024
 MAX_RESPONSE_BYTES = 256 * 1024
+MAX_SCAN_FILES = 100
+MAX_SCAN_RESULTS = 50
 MAX_LIST_ITEMS = 500
 CONFIRMATION_TOKEN = "CONFIRM"
 KILL_SWITCH_RULE_NAME = "AntivirusServer_KillSwitch"
@@ -142,10 +144,9 @@ def _valid_quarantine_source(value: Any) -> tuple[bool, str | None]:
 
 def _is_kill_switch_active() -> bool:
     try:
-        result = subprocess.run(  # nosec B603
+        result = subprocess.run(
             ['netsh', 'advfirewall', 'firewall', 'show', 'rule', f'name={KILL_SWITCH_RULE_NAME}'],
             capture_output=True, text=True, timeout=10, check=False,
-            creationflags=0x08000000,
         )
         return KILL_SWITCH_RULE_NAME in result.stdout
     except Exception:
@@ -157,21 +158,19 @@ def _set_kill_switch(enabled: bool) -> tuple[bool, str]:
         if enabled:
             if _is_kill_switch_active():
                 return True, 'Kill switch already active'
-            result = subprocess.run(  # nosec B603
+            result = subprocess.run(
                 ['netsh', 'advfirewall', 'firewall', 'add', 'rule',
                  f'name={KILL_SWITCH_RULE_NAME}', 'dir=out', 'action=block',
                  'enable=yes', 'profile=any', 'remoteip=any'],
                 capture_output=True, text=True, timeout=30, check=False,
-                creationflags=0x08000000,
             )
             if result.returncode != 0:
                 return False, result.stderr.strip() or 'netsh failed'
             return True, 'Outbound traffic blocked'
-        result = subprocess.run(  # nosec B603
+        result = subprocess.run(
             ['netsh', 'advfirewall', 'firewall', 'delete', 'rule',
              f'name={KILL_SWITCH_RULE_NAME}'],
             capture_output=True, text=True, timeout=30, check=False,
-            creationflags=0x08000000,
         )
         if result.returncode != 0:
             return False, result.stderr.strip() or 'netsh failed'
@@ -193,15 +192,10 @@ def _trim_items(items: Any, key: str) -> list[Any]:
 
 
 def _scan_paths(paths: list[Path]) -> dict[str, Any]:
-    """Traverse every requested path without an artificial file/result cap.
-
-    The response contains every detection for this explicit admin operation;
-    dashboard presentation can paginate independently.
-    """
     try:
-        from scan_pipeline import scan_file_yara
+        from security.yara_scanner import scan_file_with_yara
     except Exception:
-        return {"ok": False, "error": "shared scan pipeline is unavailable"}
+        return {"ok": False, "error": "YARA scanner is unavailable"}
     scanned = 0
     detections: list[dict[str, Any]] = []
     errors = 0
@@ -210,14 +204,16 @@ def _scan_paths(paths: list[Path]) -> dict[str, Any]:
             path for path in requested.rglob("*") if path.is_file() and not path.is_symlink()
         )
         for path in candidates:
+            if scanned >= MAX_SCAN_FILES:
+                break
             try:
-                matches, normalized = scan_file_yara(str(path))
-                if matches:
-                    detections.extend(normalized)
+                matches = scan_file_with_yara(str(path))
+                if matches and len(detections) < MAX_SCAN_RESULTS:
+                    detections.append({"path": str(path), "matches": [str(getattr(m, "rule", m))[:128] for m in matches[:20]]})
             except Exception:
                 errors += 1
             scanned += 1
-    return {"ok": True, "action": "scan.protected", "scanned": scanned, "detections": detections, "errors": errors, "bounded": False}
+    return {"ok": True, "action": "scan.protected", "scanned": scanned, "detections": detections, "errors": min(errors, MAX_SCAN_FILES), "bounded": True}
 
 
 def _dispatch(request: dict[str, Any]) -> dict[str, Any]:

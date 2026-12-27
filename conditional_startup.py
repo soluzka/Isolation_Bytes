@@ -147,7 +147,6 @@ def routine_maintenance_and_system_recovery():
         try:
             yara_scanner_path = os.path.join(basedir, 'security', 'yara_scanner.py')
             yara_scanner = import_module_from_path('yara_scanner', yara_scanner_path)
-            from scan_pipeline import scan_file_yara
             
             # Scan critical system directories (or use provided override)
             critical_dirs = critical_dirs if critical_dirs else _resolve_critical_directories()
@@ -160,7 +159,7 @@ def routine_maintenance_and_system_recovery():
                             filepath = os.path.join(root, file)
                             time.sleep(0)  # yield so the Flask server stays responsive
                             try:
-                                yara_result = scan_file_yara(filepath, yara_scanner.scan_file_with_yara)[0]
+                                yara_result = yara_scanner.scan_file_with_yara(filepath)
                                 if yara_result:
                                     recovery_results["yara_scans"].append({
                                         "file": filepath,
@@ -546,7 +545,7 @@ def routine_maintenance_and_system_recovery():
                                 if is_suspicious:
                                     # Perform YARA scan on suspicious game files
                                     try:
-                                        yara_result = scan_file_yara(filepath, yara_scanner.scan_file_with_yara)[0]
+                                        yara_result = yara_scanner.scan_file_with_yara(filepath)
                                         if yara_result:
                                             recovery_results["game_malware_scans"].append({
                                                 "file": filepath,
@@ -1119,10 +1118,7 @@ def routine_maintenance_and_system_recovery():
                             output.write(f"[CLEANUP ERROR] Error cleaning {temp_dir}: {e}\n")
             
             # Quarantine cleanup
-            quarantine_folder = os.path.join(
-                os.environ.get('USERPROFILE', os.path.expanduser('~')),
-                'AppData', 'Local', 'Temp', 'Defender_Quarantine'
-            )
+            quarantine_folder = os.path.join(tempfile.gettempdir(), 'Defender_Quarantine')
             if os.path.exists(quarantine_folder):
                 try:
                     for filename in os.listdir(quarantine_folder):
@@ -1541,7 +1537,7 @@ def _scan_file_and_record(filepath, scan_utils, yara_scanner, quarantine_utils, 
         yara_result = None
         try:
             with scanner_lock:
-                yara_result = scan_file_yara(filepath, yara_scanner.scan_file_with_yara)[0]
+                yara_result = yara_scanner.scan_file_with_yara(filepath)
             with results_lock:
                 output.write(f"[conditional_startup] Yara Scan result for {filepath}: {yara_result}\n")
                 if yara_result:
@@ -1621,13 +1617,10 @@ def _scan_file_and_record(filepath, scan_utils, yara_scanner, quarantine_utils, 
         if malware_found:
             with results_lock:
                 try:
-                    quarantine_ok = quarantine_utils.quarantine_file(filepath)
-                    if quarantine_ok:
-                        output.write(f"[conditional_startup] File {filepath} quarantined and verified.\n")
-                        results["quarantined_files"].append(filepath)
-                        scanned_file_status[filepath]["quarantined"] = True
-                    else:
-                        raise RuntimeError("quarantine verification/remediation failed")
+                    quarantine_utils.quarantine_file(filepath)
+                    output.write(f"[conditional_startup] File {filepath} quarantined.\n")
+                    results["quarantined_files"].append(filepath)
+                    scanned_file_status[filepath]["quarantined"] = True
                 except Exception as quarantine_exc:
                     # Malware was detected but could not be removed (e.g. permission
                     # denied on a protected system file). Previously this was only
@@ -1637,34 +1630,6 @@ def _scan_file_and_record(filepath, scan_utils, yara_scanner, quarantine_utils, 
                     output.write(f"[WARNING] Could not quarantine {filepath}: {quarantine_exc}\n")
                     scanned_file_status[filepath]["error"] = str(quarantine_exc)
                     results["errors"].append({"file": filepath, "error": f"Quarantine failed: {quarantine_exc}"})
-
-        # ── Adaptive YARA rule reputation ─────────────────────────────────────
-        # Feed back into rule_reputation so rules auto-suppress on clean files
-        # and auto-unsuppress when they match confirmed malware.
-        # This is the "automatic FP / non-FP detection" mechanism: rules that
-        # keep firing on clean files get suppressed; rules that hit real malware
-        # get re-enabled even if they were suppressed before.
-        if yara_result:
-            try:
-                from security.rule_reputation import record_clean_hit, record_malware_hit
-                yara_rule_names = [getattr(m, 'rule', '') for m in yara_result if getattr(m, 'rule', '')]
-                if malware_found:
-                    # File is confirmed malware — these rules earned their keep
-                    for rname in yara_rule_names:
-                        record_malware_hit(rname)
-                    output.write(f"[rule_reputation] Recorded malware hit for {len(yara_rule_names)} rule(s) on {filepath}\n")
-                else:
-                    # YARA fired but no independent signal confirmed malware — clean hit
-                    for rname in yara_rule_names:
-                        record_clean_hit(rname)
-                    output.write(f"[rule_reputation] Recorded clean hit for {len(yara_rule_names)} rule(s) on {filepath}\n")
-            except Exception as rep_exc:
-                output.write(f"[INFO] rule_reputation update skipped for {filepath}: {rep_exc}\n")
-        # ──────────────────────────────────────────────────────────────────────
-
-        # Increment the stable counter now that this file is fully processed
-        with results_lock:
-            results["scanned_files_count"] = results.get("scanned_files_count", 0) + 1
         if callable(progress_callback):
             progress_callback(results)
     except (PermissionError, OSError) as perm_error:
@@ -1675,7 +1640,6 @@ def _scan_file_and_record(filepath, scan_utils, yara_scanner, quarantine_utils, 
                 "quarantined": False,
                 "error": str(perm_error)
             }
-            results["scanned_files_count"] = results.get("scanned_files_count", 0) + 1
             if callable(progress_callback):
                 progress_callback(results)
     except Exception as scan_exc:
@@ -1687,7 +1651,6 @@ def _scan_file_and_record(filepath, scan_utils, yara_scanner, quarantine_utils, 
                 "quarantined": False,
                 "error": str(scan_exc)
             }
-            results["scanned_files_count"] = results.get("scanned_files_count", 0) + 1
             if callable(progress_callback):
                 progress_callback(results)
 
@@ -1782,7 +1745,6 @@ def run_conditional_startup_logic(open_browser=True, progress_callback=None, cri
     output = io.StringIO()
     results = {
         "scanned_files": {},
-        "scanned_files_count": 0,  # stable integer — only incremented when a file finishes
         "quarantined_files": [],
         "errors": [],
         "process_events": [],
@@ -1874,5 +1836,5 @@ def run_conditional_startup_logic(open_browser=True, progress_callback=None, cri
 
 # Run the logic when the script is executed
 if __name__ == "__main__":
-    result = run_conditional_startup_logic(open_browser=False)
+    result = run_conditional_startup_logic()
     print(json.dumps(result))

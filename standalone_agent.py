@@ -16,17 +16,12 @@ No installation required — just Python + pip install psutil requests
 import argparse
 import datetime
 import hashlib
-import ipaddress
 import os
 import platform
-import re
 import shutil
-import shlex
 import socket
-import subprocess
 import sys
 import time
-from urllib.parse import urlparse, unquote
 import threading
 import json
 
@@ -34,8 +29,7 @@ try:
     import psutil
 except ImportError:
     import subprocess as _sp
-    _sp_run = getattr(_sp, 'run')
-    _sp_run([sys.executable, '-m', 'pip', 'install', 'psutil'],
+    _sp.run([sys.executable, '-m', 'pip', 'install', 'psutil'],
             capture_output=True, timeout=60,
             creationflags=getattr(_sp, 'CREATE_NO_WINDOW', 0))
     import psutil
@@ -44,198 +38,28 @@ try:
     import requests
 except ImportError:
     import subprocess as _sp
-    _sp_run = getattr(_sp, 'run')
-    _sp_run([sys.executable, '-m', 'pip', 'install', 'requests'],
+    _sp.run([sys.executable, '-m', 'pip', 'install', 'requests'],
             capture_output=True, timeout=60,
             creationflags=getattr(_sp, 'CREATE_NO_WINDOW', 0))
     import requests
 
-from utils.subprocess_safe import safe_run, safe_popen, safe_check_output, safe_check_call, safe_list2cmdline
+try:
+    import urllib3
+    urllib3.disable_warnings()
+except ImportError:
+    pass
 
 DEFAULT_SERVER = "https://isolation-bytes.com"
-DEFAULT_API_KEY = os.environ.get('CLOUD_API_KEY', '')
-HEARTBEAT_INTERVAL = 5       # seconds between heartbeats
-SCAN_INTERVAL = 300          # seconds between automatic full sweeps
-PAIRING_URL_PATH = '/agent/pair'
-
-
-def _validate_server_url(url):
-    if not isinstance(url, str) or len(url) > 2048:
-        raise ValueError('Invalid server URL')
-    parsed = urlparse(url)
-    if parsed.scheme not in ('http', 'https'):
-        raise ValueError('Server URL must be http or https')
-    if not parsed.hostname or re.search(r'[^A-Za-z0-9._-]', parsed.hostname):
-        raise ValueError('Invalid server hostname')
-    # Server URLs are base API endpoints: no shell metacharacters, spaces,
-    # or query/fragment data that could break command-line construction.
-    if re.search(r'[\s&|<>^%"\'\\]', url):
-        raise ValueError('Server URL contains disallowed characters')
-    return url
-
-
-def _validate_api_key(key):
-    if not isinstance(key, str):
-        raise ValueError('API key must be a string')
-    if key:
-        key = key.strip().strip('"').strip("'")
-        if re.search(r'[\s&|<>^%"\'\\]', key):
-            raise ValueError('API key contains disallowed characters')
-    return key
-
-
-def _read_api_key_file(path):
-    """Read an API key from a local file without placing it on a command line."""
-    if not path:
-        return ''
-    with open(os.path.expandvars(os.path.expanduser(path)), 'r', encoding='utf-8') as handle:
-        return _validate_api_key(handle.read().strip())
-
-
-def _default_credential_file(device_id):
-    base = os.environ.get('LOCALAPPDATA') or os.path.join(os.path.expanduser('~'), 'AppData', 'Local')
-    agent_dir = os.path.join(base, 'IsolationBytes')
-    shared_token = os.path.join(agent_dir, 'device.token')
-    if os.path.exists(shared_token):
-        return shared_token
-    return os.path.join(agent_dir, f'{device_id}.token')
-
-
-def _default_api_key_file():
-    base = os.environ.get('LOCALAPPDATA') or os.path.join(os.path.expanduser('~'), 'AppData', 'Local')
-    return os.path.join(base, 'IsolationBytes', 'cloud_api_key.txt')
-
-
-def _ensure_api_key_file():
-    """Create the shared key-file location so the EXE can be placed anywhere."""
-    path = _default_api_key_file()
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        if not os.path.exists(path):
-            with open(path, 'w', encoding='utf-8'):
-                pass
-    except OSError as exc:
-        _startup_log(f'[ERROR] Could not create API key file {path}: {exc}')
-    return path
-
-
-def _read_device_credential(path):
-    if not path:
-        return ''
-    try:
-        with open(os.path.expandvars(os.path.expanduser(path)), 'r', encoding='utf-8') as handle:
-            return handle.read().strip()
-    except FileNotFoundError:
-        return ''
-
-
-def _write_device_credential(path, value):
-    target = os.path.expandvars(os.path.expanduser(path))
-    os.makedirs(os.path.dirname(target), exist_ok=True)
-    with open(target, 'w', encoding='utf-8') as handle:
-        handle.write(value)
-    try:
-        os.chmod(target, 0o600)
-    except OSError:
-        pass
-    return target
-
-
-def _pair_code_from_uri(value):
-    """Extract only a valid pairing code from an isolationbytes:// URI."""
-    if not isinstance(value, str) or not value.lower().startswith('isolationbytes://'):
-        return ''
-    parsed = urlparse(value)
-    if parsed.scheme.lower() != 'isolationbytes' or parsed.netloc.lower() != 'pair':
-        return ''
-    code = unquote(parsed.path.lstrip('/')).strip().upper()
-    return code if re.fullmatch(r'[A-Z0-9]{8,12}', code) else ''
-
-
-def _register_windows_uri_handler():
-    """Allow the dashboard to launch a moved EXE with its pairing URI."""
-    if os.name != 'nt':
-        return
-    try:
-        import winreg
-        command = f'"{sys.executable}" "%1"'
-        root = winreg.HKEY_CURRENT_USER
-        with winreg.CreateKey(root, r'Software\Classes\isolationbytes') as key:
-            winreg.SetValueEx(key, '', 0, winreg.REG_SZ, 'URL:Isolation Bytes Pairing')
-            winreg.SetValueEx(key, 'URL Protocol', 0, winreg.REG_SZ, '')
-        with winreg.CreateKey(root, r'Software\Classes\isolationbytes\shell\open\command') as key:
-            winreg.SetValueEx(key, '', 0, winreg.REG_SZ, command)
-    except (OSError, ImportError):
-        _startup_log('[WARN] Could not register isolationbytes:// URI handler')
-
-
-def _validate_device_id(device_id):
-    if not isinstance(device_id, str):
-        raise ValueError('device_id must be a string')
-    if device_id and not re.fullmatch(r'[A-Za-z0-9_:-]+', device_id):
-        raise ValueError('device_id contains invalid characters')
-    return device_id
-
-
-def _resolve_local_path(filepath):
-    """Return an absolute, null-free local path for file operations."""
-    if not isinstance(filepath, str):
-        raise ValueError('filepath must be a string')
-    if '\x00' in filepath:
-        raise ValueError('filepath contains null bytes')
-    return os.path.abspath(filepath)
-
-
-def _is_runtime_cache_path(filepath):
-    """True for toolchain/package caches whose DLLs must not be quarantined.
-
-    Signature engines produce false positives on framework assemblies such as
-    System.Reflection.DispatchProxy.dll; removing them from the NuGet cache or
-    the .NET SDK breaks every subsequent build.
-    """
-    try:
-        path = os.path.abspath(str(filepath)).replace('\\', '/').lower()
-    except (TypeError, ValueError, OSError):
-        return False
-    for marker in ('.nuget', '.dotnet', 'node_modules', 'site-packages',
-                   '.gradle', '.m2'):
-        if f'/{marker}/' in path or path.endswith('/' + marker):
-            return True
-    for marker in ('/program files/dotnet', '/program files (x86)/dotnet'):
-        if marker in path:
-            return True
-    return False
-
-
-def _is_protected_path(filepath):
-    """Return True if the path is a system directory that must never be
-    modified by automatic scans or remediation."""
-    system_root = os.environ.get('SystemRoot', r'C:\Windows').lower()
-    protected = [
-        system_root,
-        r'C:\Program Files',
-        r'C:\Program Files (x86)',
-        r'C:\ProgramData',
-        r'C:\$Recycle.Bin',
-        r'C:\Recovery',
-        r'C:\Windows.old',
-    ]
-    path = os.path.abspath(filepath).lower()
-    for prefix in protected:
-        if path == prefix or path.startswith(prefix + '\\'):
-            return True
-    return False
-SCAN_INTERVAL = 600        # seconds between full traversals
-# Full traversals are intentionally unbounded. These names remain for compatibility
-# with older scanner code, but they no longer impose file-count or time limits.
-MAX_FILES_PER_SCAN = float('inf')
-MAX_SCAN_CYCLE_SECONDS = float('inf')
-MAX_FILE_SIZE = float('inf')
-AGENT_VERSION = "1.8.953.0"
+DEFAULT_API_KEY = "af5caf8d3d8080f8a8686f72dfa52eb92dad9ef95ebfdcd6f6494cf99ed6b909"
+HEARTBEAT_INTERVAL = 10      # seconds between heartbeats
+SCAN_INTERVAL = 10           # seconds between scans
+MAX_FILES_PER_SCAN = 0       # 0 = unlimited, scan the entire PC
+MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
+AGENT_VERSION = "1.8.947.0"
 UPDATE_CHECK_INTERVAL = 3600  # check for updates every hour
 QUARANTINE_DIR = os.path.join(
-    os.environ.get('USERPROFILE', os.path.expanduser('~')),
-    'AppData', 'Local', 'Temp', 'Defender_Quarantine'
+    os.environ.get('LOCALAPPDATA', os.environ.get('USERPROFILE', r'C:\Users\Default')),
+    'IsolationBytes', 'Quarantine'
 )
 BLOCKED_FILES_REGISTRY = os.path.join(
     os.environ.get('LOCALAPPDATA', os.environ.get('USERPROFILE', r'C:\Users\Default')),
@@ -243,29 +67,11 @@ BLOCKED_FILES_REGISTRY = os.path.join(
 )
 
 
-def _startup_log(message):
-    """Keep startup failures visible when the frozen agent has no console."""
-    try:
-        log_dir = os.path.join(
-            os.environ.get('LOCALAPPDATA', os.path.join(os.path.expanduser('~'), 'AppData', 'Local')),
-            'IsolationBytes',
-        )
-        os.makedirs(log_dir, exist_ok=True)
-        with open(os.path.join(log_dir, 'agent.log'), 'a', encoding='utf-8') as handle:
-            handle.write(f'{datetime.datetime.now().isoformat(timespec="seconds")} {message}\n')
-    except OSError:
-        pass
-
-
 class StandaloneAgent:
-    def __init__(self, server_url, api_key='', device_id=None, pair_code=None,
-                 credential_file=None):
-        self.server_url = _validate_server_url(server_url).rstrip('/')
-        self.api_key = _validate_api_key(api_key)
-        self.device_id = _validate_device_id(device_id or f'WIN-{socket.gethostname().upper()[:12]}')
-        self.pair_code = (pair_code or '').strip().upper()
-        self.credential_file = credential_file or _default_credential_file(self.device_id)
-        self.device_token = _read_device_credential(self.credential_file)
+    def __init__(self, server_url, api_key, device_id=None):
+        self.server_url = server_url.rstrip('/')
+        self.api_key = api_key
+        self.device_id = device_id or f'WIN-{socket.gethostname().upper()[:12]}'
         self.hostname = socket.gethostname()
         self._running = False
         self._registered = False
@@ -278,58 +84,31 @@ class StandaloneAgent:
         self._total_persistence = 0
         self._total_yara = 0
         self._total_ml = 0
-        # Finding identities that have already contributed to the cumulative
-        # counters. A repeated sweep must refresh a finding, not count it again.
-        self._counted_finding_keys = set()
-        self._counted_threat_files = set()
-        self._last_progress_report = 0.0
         self._last_report_ok = False
         self._last_report_error = ''
-        self._scan_lock = threading.Lock()
-        self._scan_requested = threading.Event()
         self._cached_network_devices = []
         self._net_scan_thread = None
-        self._headers = {'Content-Type': 'application/json'}
-        if self.device_token:
-            self._headers['X-Device-Token'] = self.device_token
-        elif self.api_key:
-            self._headers['X-Api-Key'] = self.api_key
+        self._headers = {'X-Api-Key': api_key, 'Content-Type': 'application/json'}
         # Scan the ENTIRE PC, not just 3 folders.  Use folder_watcher's
         # discover_all_drives_and_important_folders() which finds every
         # drive (A-Z on Windows), every user profile, Program Files,
         # AppData, system directories, and mounted media on macOS/Linux.
         self._scan_dirs = self._discover_full_scan_dirs()
         # Count existing quarantined files so the counter survives restarts
-        self._quarantined_count = len(self._list_quarantine())
+        self._quarantined_count = self._count_existing_quarantined()
         # Load persisted blocked-files registry so unblock works after restart
         self._blocked_files = self._load_blocked_registry()
-
-    def _pair(self):
-        if not self.pair_code:
-            return bool(self.device_token or self.api_key)
+        # Track unblocked-but-not-quarantined files so they can still be
+        # quarantined later from the dashboard.
+        self._unblocked_files = []
+        # Self-heal: fix old-style blocked files that denied SYSTEM/Admin
+        # permissions (which made quarantine impossible).  This runs once
+        # at startup so the agent can actually quarantine files that were
+        # blocked by older versions of the agent.
         try:
-            response = requests.post(
-                f'{self.server_url}{PAIRING_URL_PATH}',
-                json={'pair_code': self.pair_code, 'device_id': self.device_id, 'hostname': self.hostname},
-                headers={'Content-Type': 'application/json'},
-                verify=True, timeout=10)
-            if response.status_code != 200:
-                print(f"[ERROR] Pairing failed: HTTP {response.status_code} {response.text}")
-                return False
-            token = response.json().get('device_token', '')
-            if not isinstance(token, str) or len(token) < 32:
-                print("[ERROR] Pairing response did not contain a valid device credential")
-                return False
-            _write_device_credential(self.credential_file, token)
-            self.device_token = token
-            self._headers.pop('X-Api-Key', None)
-            self._headers['X-Device-Token'] = token
-            self.pair_code = ''
-            print(f"[OK] Device paired. Credential stored at {self.credential_file}")
-            return True
-        except Exception as exc:
-            print(f"[ERROR] Pairing failed: {exc}")
-            return False
+            self._self_heal_blocked_files()
+        except Exception as e:
+            print(f"[INIT] Self-heal error: {e}")
 
     def _count_existing_quarantined(self):
         """Count files already in the quarantine directory at startup."""
@@ -338,7 +117,7 @@ class StandaloneAgent:
                 return 0
             count = 0
             for entry in os.scandir(QUARANTINE_DIR):
-                if entry.is_file() and entry.name.endswith('.enc'):
+                if entry.is_file() and not entry.name.endswith('.meta'):
                     count += 1
             return count
         except Exception:
@@ -359,6 +138,88 @@ class StandaloneAgent:
         except Exception:
             pass
         return {}
+
+    def _self_heal_blocked_files(self):
+        """Fix old-style blocked files that denied SYSTEM and Administrators
+        permissions.  Older agent versions used icacls /deny SYSTEM and
+        /deny Administrators, which made it impossible for the agent to
+        unblock or quarantine the files later.  This method removes those
+        deny ACEs and re-blocks with the new lighter method (only denying
+        Everyone + the current user)."""
+        if platform.system() != 'Windows':
+            return
+        if not self._blocked_files:
+            return
+        import subprocess
+        healed = 0
+        reblocked = 0
+        paths = list(self._blocked_files.keys()) if isinstance(self._blocked_files, dict) else list(self._blocked_files)
+        for fpath in paths:
+            if not fpath or not os.path.exists(fpath):
+                # Try .blocked extension
+                bp = fpath + '.blocked'
+                if os.path.exists(bp):
+                    try:
+                        os.rename(bp, fpath)
+                    except Exception:
+                        pass
+                if not os.path.exists(fpath):
+                    continue
+            try:
+                # For system files owned by TrustedInstaller, take ownership
+                # first — otherwise icacls will fail even as admin.
+                fpath_lower = fpath.lower()
+                is_system = (fpath_lower.startswith('c:\\windows\\') or
+                             fpath_lower.startswith('c:\\program files\\') or
+                             fpath_lower.startswith('c:\\program files (x86)\\'))
+                if is_system:
+                    # Take ownership for Administrators
+                    subprocess.run(
+                        ['takeown', '/f', fpath, '/a', '/d', 'y'],
+                        capture_output=True, timeout=10,
+                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                    )
+                    # Grant Administrators full control via icacls
+                    subprocess.run(
+                        ['icacls', fpath, '/grant', 'Administrators:(F)'],
+                        capture_output=True, timeout=10,
+                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                    )
+                # Remove old-style deny ACEs for SYSTEM and Administrators
+                subprocess.run(
+                    ['icacls', fpath, '/remove:d', 'SYSTEM'],
+                    capture_output=True, timeout=10,
+                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                )
+                subprocess.run(
+                    ['icacls', fpath, '/remove:d', 'Administrators'],
+                    capture_output=True, timeout=10,
+                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                )
+                # Grant SYSTEM and Administrators full control
+                subprocess.run(
+                    ['icacls', fpath, '/grant', 'SYSTEM:(F)'],
+                    capture_output=True, timeout=10,
+                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                )
+                subprocess.run(
+                    ['icacls', fpath, '/grant', 'Administrators:(F)'],
+                    capture_output=True, timeout=10,
+                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                )
+                # Clear read-only attribute
+                try:
+                    os.chmod(fpath, 0o755)
+                except Exception:
+                    pass
+                # Re-block with the new lighter method (only deny Everyone + user)
+                self._block_file_in_place(fpath)
+                healed += 1
+                reblocked += 1
+            except Exception:
+                pass
+        if healed > 0:
+            print(f"[SELF-HEAL] Fixed {healed} old-style blocked files (removed SYSTEM/Admin deny ACEs, re-blocked with lighter method)")
 
     def _save_blocked_registry(self):
         """Persist the blocked file paths list to disk."""
@@ -384,24 +245,23 @@ class StandaloneAgent:
                 self._blocked_files[filepath] = threat_type
                 self._save_blocked_registry()
 
-    def _count_blocked_threat(self, filepath):
-        """Count a blocked threat once per file, not once per sweep/match."""
-        try:
-            key = os.path.normcase(os.path.abspath(str(filepath)))
-        except Exception:
-            key = str(filepath)
-        if key in self._counted_threat_files:
-            return
-        self._counted_threat_files.add(key)
-        self._threats_blocked += 1
-
     def _unregister_blocked_file(self, filepath):
-        """Remove a file from the blocked registry after unblocking."""
+        """Remove a file from the blocked registry after unblocking.
+        Keep track of unblocked files so they can still be quarantined later."""
         if isinstance(self._blocked_files, dict):
             if filepath in self._blocked_files:
+                # Move to unblocked list so quarantine can still find it
+                if not hasattr(self, '_unblocked_files'):
+                    self._unblocked_files = []
+                if filepath not in self._unblocked_files:
+                    self._unblocked_files.append(filepath)
                 del self._blocked_files[filepath]
                 self._save_blocked_registry()
         elif filepath in self._blocked_files:
+            if not hasattr(self, '_unblocked_files'):
+                self._unblocked_files = []
+            if filepath not in self._unblocked_files:
+                self._unblocked_files.append(filepath)
             self._blocked_files.remove(filepath)
             self._save_blocked_registry()
 
@@ -742,7 +602,6 @@ class StandaloneAgent:
                 'uptime': f'{days}d {hours}h {mins}m',
                 'files_scanned': self._files_scanned,
                 'threats_blocked': self._threats_blocked,
-                'scanning': self._scan_lock.locked(),
                 'total_findings': self._total_findings,
                 'total_ransomware': self._total_ransomware,
                 'total_persistence': self._total_persistence,
@@ -750,7 +609,8 @@ class StandaloneAgent:
                 'total_ml': self._total_ml,
                 'last_report_ok': self._last_report_ok,
                 'last_report_error': self._last_report_error,
-                'blocked_files': dict(self._blocked_files) if isinstance(self._blocked_files, dict) else list(self._blocked_files),
+                'blocked_files': list(self._blocked_files.keys()) if isinstance(self._blocked_files, dict) else list(self._blocked_files),
+                'unblocked_files': getattr(self, '_unblocked_files', []),
                 'quarantined_count': self._quarantined_count,
                 'quarantine_files': self._list_quarantine(),
                 'network_connections': network_connections,
@@ -760,12 +620,11 @@ class StandaloneAgent:
                 'connection_count': len(network_connections),
                 'flagged_connections': flagged_connections,
                 'watched_connections': watched_connections,
-                'scan_dirs': self._effective_scan_dirs(),
+                'scan_dirs': self._scan_dirs,
                 'dir_file_counts': self._get_dir_file_counts(),
                 'flagged_count': len(flagged_connections),
                 'watched_count': len(watched_connections),
                 'startup_enabled': self._check_startup_enabled(),
-                'kill_switch_active': self._is_kill_switch_active(),
             }
         except Exception:
             return {'device_id': self.device_id}
@@ -856,27 +715,14 @@ class StandaloneAgent:
             ok, msg = self._toggle_startup(enable)
             print(f"[CMD] Toggle startup {'on' if enable else 'off'}: {msg}")
             return
-        if action == 'toggle_kill_switch':
-            enable = cmd.get('enabled', False)
-            ok, msg = self._toggle_kill_switch(enable)
-            print(f"[CMD] Kill switch {'enable' if enable else 'disable'}: {msg}")
-            # Push the new state to the dashboard right away instead of waiting
-            # for the next scheduled heartbeat cycle (up to HEARTBEAT_INTERVAL
-            # seconds later).
-            try:
-                threading.Thread(target=self._heartbeat, daemon=True).start()
-            except Exception:
-                pass
-            return
         if action == 'scan_now':
-            if self._scan_lock.locked():
-                # A sweep is already traversing; publish current progress
-                # immediately instead of silently dropping the trigger.
-                print("[CMD] Scan trigger received while a traversal is running — reporting live progress")
-                threading.Thread(target=self._report, args=([], 'scan_progress'), daemon=True).start()
-                return
             print("[CMD] Scan triggered from cloud dashboard — running immediate scan")
-            self._scan_requested.set()
+            try:
+                import threading
+                t = threading.Thread(target=self._scan_cycle, daemon=True)
+                t.start()
+            except Exception as e:
+                print(f"[CMD] Scan trigger failed: {e}")
             return
         if action == 'scan_file':
             filepath = cmd.get('file_path', '')
@@ -889,6 +735,59 @@ class StandaloneAgent:
                 t.start()
             except Exception as e:
                 print(f"[CMD] Scan file failed: {e}")
+            return
+        if action == 'list_quarantine':
+            qfiles = self._list_quarantine()
+            try:
+                requests.post(f'{self.server_url}/agent/report',
+                              json={'device_id': self.device_id,
+                                    'type': 'quarantine_list',
+                                    'timestamp': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                                    'quarantine_files': qfiles,
+                                    'quarantined_count': self._quarantined_count},
+                              headers=self._headers, verify=True, timeout=10)
+            except Exception:
+                pass
+            return
+        if action == 'restore_quarantine':
+            filename = cmd.get('filename', '')
+            destination = cmd.get('destination', '')
+            ok = self._restore_quarantine_file(filename, destination)
+            print(f"[CMD] Restore {filename}: {'OK' if ok else 'FAILED'}")
+            return
+        if action == 'delete_quarantine':
+            filename = cmd.get('filename', '')
+            ok = self._delete_quarantine_file(filename)
+            print(f"[CMD] Delete {filename}: {'OK' if ok else 'FAILED'}")
+            return
+        if action == 'delete_all_quarantine':
+            deleted = 0
+            failed = 0
+            try:
+                if os.path.isdir(QUARANTINE_DIR):
+                    for entry in os.scandir(QUARANTINE_DIR):
+                        if entry.is_file():
+                            try:
+                                os.remove(entry.path)
+                                deleted += 1
+                            except Exception:
+                                failed += 1
+                self._quarantined_count = 0
+            except Exception:
+                pass
+            print(f"[CMD] Delete all quarantine: {deleted} deleted, {failed} failed")
+            # Report updated quarantine list to cloud
+            try:
+                qfiles = self._list_quarantine()
+                requests.post(f'{self.server_url}/agent/report',
+                              json={'device_id': self.device_id,
+                                    'type': 'quarantine_list',
+                                    'timestamp': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                                    'quarantine_files': qfiles,
+                                    'quarantined_count': self._quarantined_count},
+                              headers=self._headers, verify=True, timeout=10)
+            except Exception:
+                pass
             return
         if action == 'block_findings':
             findings = cmd.get('findings', [])
@@ -906,124 +805,54 @@ class StandaloneAgent:
             return
         if action == 'quarantine_findings':
             findings = cmd.get('findings', [])
-            quarantined = 0
-            failed = 0
-            for f in findings:
-                fpath = f.get('path', '')
-                if not fpath:
-                    continue
-                # Check original path first
-                if os.path.exists(fpath):
-                    ok = self._quarantine_file(fpath)
-                    if ok:
-                        quarantined += 1
-                    else:
-                        failed += 1
-                else:
-                    # Try .blocked rename fallback path
-                    blocked_path = fpath + '.blocked'
-                    if os.path.exists(blocked_path):
-                        try:
-                            os.rename(blocked_path, fpath)
-                            ok = self._quarantine_file(fpath)
-                            if ok:
-                                quarantined += 1
-                            else:
-                                failed += 1
-                        except Exception:
-                            failed += 1
-                    else:
-                        # File no longer exists
-                        self._unregister_blocked_file(fpath)
-                        failed += 1
-            print(f"[CMD] Quarantine findings: {quarantined} quarantined, {failed} failed")
-            # Report updated quarantine list to cloud
-            try:
-                qfiles = self._list_quarantine()
-                requests.post(f'{self.server_url}/agent/report',
-                              json={'device_id': self.device_id,
-                                    'type': 'quarantine_list',
-                                    'timestamp': datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                                    'quarantine_files': qfiles,
-                                    'quarantined_count': self._quarantined_count},
-                              headers=self._headers, verify=True, timeout=10)
-            except Exception:
-                pass
-            return
-        if action == 'unblock_findings':
-            findings = cmd.get('findings', [])
-            quarantine_after = cmd.get('quarantine_after', False)
-            # Build the set of paths: from the command findings plus ALL
-            # persisted blocked files (so unblock works after restart).
-            paths_to_process = []
-            for f in findings:
-                fp = f.get('path', '')
-                if fp and fp not in paths_to_process:
-                    paths_to_process.append(fp)
-            blocked_iter = self._blocked_files.keys() if isinstance(self._blocked_files, dict) else self._blocked_files
-            for fp in blocked_iter:
-                if fp not in paths_to_process:
-                    paths_to_process.append(fp)
-
-            if quarantine_after:
-                # Quarantine mode: quarantine each file directly.
-                # _quarantine_file() unblocks internally per-file, so there
-                # is no window where the file is executable.
-                # Protected system paths are never quarantined; they are
-                # unblocked instead so the file is restored and removed
-                # from the blocked list.
+            # Run in a background thread so the heartbeat doesn't time out
+            # with large numbers of files
+            import threading
+            def _do_quarantine():
                 quarantined = 0
-                unblocked = 0
-                q_failed = 0
-                for fpath in paths_to_process:
+                failed = 0
+                skipped = 0
+                for f in findings:
+                    fpath = f.get('path', '') if isinstance(f, dict) else str(f)
                     if not fpath:
                         continue
-                    if _is_protected_path(fpath):
-                        if os.path.exists(fpath):
-                            if self._unblock_file(fpath):
-                                unblocked += 1
-                            else:
-                                q_failed += 1
+                    # NOTE: os.path.exists() returns False for files with deny
+                    # ACEs, so we can't skip blocked files here. If the file is
+                    # in the blocked registry, unblock it first, then check.
+                    is_blocked = False
+                    if isinstance(self._blocked_files, dict):
+                        if fpath in self._blocked_files:
+                            is_blocked = True
+                    elif fpath in self._blocked_files:
+                        is_blocked = True
+                    if is_blocked:
+                        self._unblock_file(fpath)
+                    # Now check if the file exists (after unblocking)
+                    if not os.path.exists(fpath):
+                        # Try .blocked extension fallback
+                        blocked_path = fpath + '.blocked'
+                        if os.path.exists(blocked_path):
+                            fpath = blocked_path
                         else:
-                            blocked_path = fpath + '.blocked'
-                            if os.path.exists(blocked_path):
-                                try:
-                                    os.rename(blocked_path, fpath)
-                                    if self._unblock_file(fpath):
-                                        unblocked += 1
-                                    else:
-                                        q_failed += 1
-                                except Exception:
-                                    q_failed += 1
-                            else:
-                                self._unregister_blocked_file(fpath)
-                                q_failed += 1
-                        continue
-                    # Check original path
-                    if os.path.exists(fpath):
+                            skipped += 1
+                            continue
+                    # If the file is blocked in place, unblock it first
+                    # so we can actually read and move it
+                    if isinstance(self._blocked_files, dict):
+                        if fpath in self._blocked_files:
+                            self._unblock_file(fpath)
+                    elif fpath in self._blocked_files:
+                        self._unblock_file(fpath)
+                    try:
                         ok = self._quarantine_file(fpath)
                         if ok:
                             quarantined += 1
                         else:
-                            q_failed += 1
-                    else:
-                        # Try .blocked rename fallback path
-                        blocked_path = fpath + '.blocked'
-                        if os.path.exists(blocked_path):
-                            try:
-                                os.rename(blocked_path, fpath)
-                                ok = self._quarantine_file(fpath)
-                                if ok:
-                                    quarantined += 1
-                                else:
-                                    q_failed += 1
-                            except Exception:
-                                q_failed += 1
-                        else:
-                            # File no longer exists — clean up registry
-                            self._unregister_blocked_file(fpath)
-                            q_failed += 1
-                print(f"[CMD] Unblock+Quarantine: {quarantined} quarantined, {unblocked} unblocked (protected), {q_failed} failed")
+                            failed += 1
+                    except Exception as e:
+                        print(f"[CMD] Quarantine exception for {fpath}: {e}")
+                        failed += 1
+                print(f"[CMD] Quarantine findings: {quarantined} quarantined, {failed} failed, {skipped} skipped")
                 # Report updated quarantine list to cloud
                 try:
                     qfiles = self._list_quarantine()
@@ -1036,20 +865,60 @@ class StandaloneAgent:
                                   headers=self._headers, verify=True, timeout=10)
                 except Exception:
                     pass
-                return
-
-            # Unblock-only mode (no quarantine_after)
+            t = threading.Thread(target=_do_quarantine, daemon=True)
+            t.start()
+            return
+        if action == 'unblock_findings':
+            findings = cmd.get('findings', [])
+            auto_quarantine = cmd.get('auto_quarantine', False)
             unblocked = 0
             failed = 0
-            for fpath in paths_to_process:
-                # Try the original path first
-                if fpath and os.path.exists(fpath):
+            quarantined = 0
+            # Build the set of paths to unblock: from the command findings
+            # plus ALL persisted blocked files (so unblock works after restart)
+            paths_to_unblock = []
+            for f in findings:
+                fp = f.get('path', '')
+                if fp and fp not in paths_to_unblock:
+                    paths_to_unblock.append(fp)
+            # Always include persisted blocked files — this is what makes
+            # unblock work even after the agent restarts.
+            blocked_iter = list(self._blocked_files.keys()) if isinstance(self._blocked_files, dict) else list(self._blocked_files)
+            for fp in blocked_iter:
+                if fp not in paths_to_unblock:
+                    paths_to_unblock.append(fp)
+            for fpath in paths_to_unblock:
+                # NOTE: os.path.exists() returns False for files with deny
+                # ACEs, so we can't skip blocked files. Try unblock directly
+                # — if the file doesn't exist, _unblock_file will return False.
+                if fpath:
                     ok = self._unblock_file(fpath)
                     if ok:
                         unblocked += 1
+                        if auto_quarantine:
+                            qok = self._quarantine_file(fpath)
+                            if qok:
+                                quarantined += 1
                     else:
-                        failed += 1
+                        # Try .blocked rename fallback path
+                        blocked_path = fpath + '.blocked'
+                        if os.path.exists(blocked_path):
+                            try:
+                                os.rename(blocked_path, fpath)
+                                self._unblock_file(fpath)
+                                unblocked += 1
+                                if auto_quarantine:
+                                    qok = self._quarantine_file(fpath)
+                                    if qok:
+                                        quarantined += 1
+                            except Exception:
+                                failed += 1
+                        else:
+                            # File no longer exists — remove from registry
+                            self._unregister_blocked_file(fpath)
+                            failed += 1
                 else:
+                    failed += 1
                     # Try .blocked rename fallback path
                     blocked_path = fpath + '.blocked'
                     if os.path.exists(blocked_path):
@@ -1057,13 +926,30 @@ class StandaloneAgent:
                             os.rename(blocked_path, fpath)
                             self._unblock_file(fpath)
                             unblocked += 1
+                            if auto_quarantine:
+                                qok = self._quarantine_file(fpath)
+                                if qok:
+                                    quarantined += 1
                         except Exception:
                             failed += 1
                     else:
                         # File no longer exists — remove from registry
                         self._unregister_blocked_file(fpath)
                         failed += 1
-            print(f"[CMD] Unblock findings: {unblocked} unblocked, {failed} failed")
+            print(f"[CMD] Unblock findings: {unblocked} unblocked, {quarantined} quarantined, {failed} failed")
+            # If auto_quarantine, report updated quarantine list to cloud
+            if auto_quarantine:
+                try:
+                    qfiles = self._list_quarantine()
+                    requests.post(f'{self.server_url}/agent/report',
+                                  json={'device_id': self.device_id,
+                                        'type': 'quarantine_list',
+                                        'timestamp': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                                        'quarantine_files': qfiles,
+                                        'quarantined_count': self._quarantined_count},
+                                  headers=self._headers, verify=True, timeout=10)
+                except Exception:
+                    pass
             return
         if action == 'add_folder':
             folder = cmd.get('folder_path', '')
@@ -1101,45 +987,35 @@ class StandaloneAgent:
         system = platform.system().lower()
         try:
             if system == 'windows':
-                import os
+                import subprocess, os
                 task_name = 'IsolationBytesAgent'
                 if getattr(sys, 'frozen', False):
                     # Running as a frozen EXE (IsolationBytesAgent.exe)
                     # The scheduled task runs the EXE directly — no Python needed
+                    # --elevated flag prevents re-elevation loop (task already runs as admin)
                     exe = sys.executable
-                    cmd_str = safe_list2cmdline([exe, '--server', self.server_url, f'--key={self.api_key}'])
+                    cmd_str = f'"{exe}" --server {self.server_url} --key={self.api_key} --elevated'
                 else:
                     # Running from source — use pythonw.exe + script
                     exe = sys.executable
                     if exe.lower().endswith('python.exe'):
                         exe = exe.replace('python.exe', 'pythonw.exe')
                     script = os.path.abspath(__file__)
-                    cmd_str = safe_list2cmdline([exe, script, '--server', self.server_url, f'--key={self.api_key}'])
+                    cmd_str = f'"{exe}" "{script}" --server {self.server_url} --key={self.api_key} --elevated'
                 if enable:
                     # Create a scheduled task that runs at logon with admin rights
                     # /rl HIGHEST = run with highest privileges (admin)
                     # /sc ONLOGON = trigger at user logon
                     # Delete existing task first (in case it exists with old settings)
-                    safe_run(
+                    subprocess.run(
                         ['schtasks', '/delete', '/tn', task_name, '/f'],
                         capture_output=True, timeout=10,
                         creationflags=0x08000000
                     )
-                    # schtasks /tr has a 261-character limit. If the command
-                    # string is too long, write a small .bat wrapper to a short
-                    # path and register that instead.
-                    task_cmd = cmd_str
-                    if len(task_cmd) > 260:
-                        wrapper_dir = os.path.join(os.environ.get('ProgramData', r'C:\ProgramData'), 'IsolationBytes')
-                        os.makedirs(wrapper_dir, exist_ok=True)
-                        wrapper_path = os.path.join(wrapper_dir, 'agent_start.bat')
-                        with open(wrapper_path, 'w', encoding='utf-8') as wf:
-                            wf.write(f'@echo off\r\n"{exe}" "{script}" --server "{self.server_url}" --key="{self.api_key}"\r\n')
-                        task_cmd = wrapper_path
                     # Create the task with highest privileges
-                    result = safe_run(
+                    result = subprocess.run(
                         ['schtasks', '/create', '/tn', task_name,
-                         '/tr', f'"{task_cmd}"',
+                         '/tr', f'"{cmd_str}"',
                          '/sc', 'ONLOGON',
                          '/rl', 'HIGHEST',
                          '/f'],
@@ -1148,7 +1024,7 @@ class StandaloneAgent:
                     )
                     if result.returncode == 0:
                         # Also remove old registry entry if it exists
-                        safe_run(
+                        subprocess.run(
                             ['reg', 'delete', r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run',
                              '/v', 'IsolationBytesAgent', '/f'],
                             capture_output=True, timeout=10,
@@ -1157,26 +1033,8 @@ class StandaloneAgent:
                         return True, 'Added to Task Scheduler (admin, auto-start on logon)'
                     else:
                         err = (result.stderr or result.stdout or '').strip()
-                        # Retry without /rl HIGHEST — works without admin
-                        # privileges (agent runs as normal user instead).
-                        result2 = safe_run(
-                            ['schtasks', '/create', '/tn', task_name,
-                             '/tr', f'"{task_cmd}"',
-                             '/sc', 'ONLOGON',
-                             '/f'],
-                            capture_output=True, text=True, timeout=10,
-                            creationflags=0x08000000
-                        )
-                        if result2.returncode == 0:
-                            safe_run(
-                                ['reg', 'delete', r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run',
-                                 '/v', 'IsolationBytesAgent', '/f'],
-                                capture_output=True, timeout=10,
-                                creationflags=0x08000000
-                            )
-                            return True, 'Added to Task Scheduler (auto-start on logon, non-admin)'
-                        # Final fallback: registry Run key
-                        safe_run(
+                        # Fallback to registry if schtasks fails
+                        subprocess.run(
                             ['reg', 'add', r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run',
                              '/v', 'IsolationBytesAgent', '/t', 'REG_SZ',
                              '/d', cmd_str, '/f'],
@@ -1186,13 +1044,13 @@ class StandaloneAgent:
                         return True, f'Added to registry startup (schtasks failed: {err})'
                 else:
                     # Remove the scheduled task
-                    safe_run(
+                    subprocess.run(
                         ['schtasks', '/delete', '/tn', task_name, '/f'],
                         capture_output=True, timeout=10,
                         creationflags=0x08000000
                     )
                     # Also remove registry entry
-                    safe_run(
+                    subprocess.run(
                         ['reg', 'delete', r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run',
                          '/v', 'IsolationBytesAgent', '/f'],
                         capture_output=True, timeout=10,
@@ -1207,20 +1065,24 @@ class StandaloneAgent:
                 if enable:
                     exe = sys.executable
                     script = os.path.abspath(__file__)
-                    # quote each argument so paths/spaces/special chars cannot
-                    # be reinterpreted by the desktop environment's Exec parser
-                    exec_line = ' '.join(shlex.quote(a) for a in [exe, script, '--server', self.server_url, f'--key={self.api_key}'])
+                    # Use pkexec in the autostart entry so the agent runs
+                    # with root privileges (needed for block/quarantine on
+                    # system files).  --elevated prevents re-elevation loop.
+                    if getattr(sys, 'frozen', False):
+                        exec_cmd = f'pkexec {exe} --server {self.server_url} --key={self.api_key} --elevated'
+                    else:
+                        exec_cmd = f'pkexec {exe} {script} --server {self.server_url} --key={self.api_key} --elevated'
                     content = f'''[Desktop Entry]
 Type=Application
 Name=Isolation Bytes Agent
-Exec={exec_line}
+Exec={exec_cmd}
 Hidden=false
 NoDisplay=false
 X-GNOME-Autostart-enabled=true
 '''
                     with open(desktop_file, 'w') as f:
                         f.write(content)
-                    return True, 'Added to Linux autostart'
+                    return True, 'Added to Linux autostart (pkexec, root)'
                 else:
                     if os.path.exists(desktop_file):
                         os.remove(desktop_file)
@@ -1231,21 +1093,42 @@ X-GNOME-Autostart-enabled=true
                 if enable:
                     exe = sys.executable
                     script = os.path.abspath(__file__)
+                    # On macOS, use LaunchDaemon (runs as root) instead of
+                    # LaunchAgent (runs as user) so the agent has the
+                    # privileges needed for block/quarantine on system files.
+                    plist_path = '/Library/LaunchDaemons/com.isolationbytes.agent.plist'
+                    if getattr(sys, 'frozen', False):
+                        prog_args = [exe, '--server', self.server_url, f'--key={self.api_key}', '--elevated']
+                    else:
+                        prog_args = [exe, script, '--server', self.server_url, f'--key={self.api_key}', '--elevated']
                     plist = {
                         'Label': 'com.isolationbytes.agent',
-                        'ProgramArguments': [exe, script, '--server', self.server_url, f'--key={self.api_key}'],
+                        'ProgramArguments': prog_args,
                         'RunAtLoad': True,
-                        'KeepAlive': False,
+                        'KeepAlive': True,
                     }
-                    os.makedirs(os.path.dirname(plist_path), exist_ok=True)
-                    with open(plist_path, 'wb') as f:
-                        plistlib.dump(plist, f)
-                    safe_run(['launchctl', 'load', plist_path], capture_output=True, timeout=10)
-                    return True, 'Added to macOS LaunchAgents'
+                    try:
+                        os.makedirs(os.path.dirname(plist_path), exist_ok=True)
+                        with open(plist_path, 'wb') as f:
+                            plistlib.dump(plist, f)
+                        subprocess.run(['launchctl', 'load', plist_path], capture_output=True, timeout=10)
+                        return True, 'Added to macOS LaunchDaemon (root)'
+                    except PermissionError:
+                        # Need sudo — fall back to user-level LaunchAgent
+                        plist_path = os.path.expanduser('~/Library/LaunchAgents/com.isolationbytes.agent.plist')
+                        os.makedirs(os.path.dirname(plist_path), exist_ok=True)
+                        with open(plist_path, 'wb') as f:
+                            plistlib.dump(plist, f)
+                        subprocess.run(['launchctl', 'load', plist_path], capture_output=True, timeout=10)
+                        return True, 'Added to macOS LaunchAgent (user — re-run with sudo for root)'
                 else:
-                    if os.path.exists(plist_path):
-                        safe_run(['launchctl', 'unload', plist_path], capture_output=True, timeout=10)
-                        os.remove(plist_path)
+                    for p in [plist_path, os.path.expanduser('~/Library/LaunchAgents/com.isolationbytes.agent.plist')]:
+                        if os.path.exists(p):
+                            subprocess.run(['launchctl', 'unload', p], capture_output=True, timeout=10)
+                            try:
+                                os.remove(p)
+                            except Exception:
+                                pass
                     return True, 'Removed from macOS LaunchAgents'
             return False, f'Unsupported platform: {system}'
         except Exception as e:
@@ -1259,7 +1142,7 @@ X-GNOME-Autostart-enabled=true
             if system == 'windows':
                 import subprocess
                 # Check Task Scheduler first (preferred — runs as admin)
-                result = safe_run(
+                result = subprocess.run(
                     ['schtasks', '/query', '/tn', 'IsolationBytesAgent'],
                     capture_output=True, text=True, timeout=10,
                     creationflags=0x08000000
@@ -1267,7 +1150,7 @@ X-GNOME-Autostart-enabled=true
                 if result.returncode == 0:
                     return True
                 # Fallback: check registry
-                result = safe_run(
+                result = subprocess.run(
                     ['reg', 'query', r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run',
                      '/v', 'IsolationBytesAgent'],
                     capture_output=True, text=True, timeout=10,
@@ -1286,17 +1169,9 @@ X-GNOME-Autostart-enabled=true
             pass
         return False
 
-    def _validate_ip(self, ip):
-        """Return the normalized IP string if valid, otherwise raise ValueError."""
-        return str(ipaddress.ip_network(ip, strict=False))
-
     def _block_ip(self, ip, reason='Blocked'):
         """Block an IP address using the OS-appropriate firewall."""
         import platform
-        try:
-            ip = self._validate_ip(ip)
-        except ValueError:
-            return False, f'Invalid IP or CIDR: {ip}'
         system = platform.system().lower()
         try:
             if system == 'windows':
@@ -1306,21 +1181,16 @@ X-GNOME-Autostart-enabled=true
                 if not is_admin:
                     # Try to elevate via runas
                     try:
-                        params = safe_list2cmdline([
-                            'advfirewall', 'firewall', 'add', 'rule',
-                            f'name=IsolationBytes_Block_{ip}', 'dir=out', 'action=block',
-                            f'remoteip={ip}'
-                        ])
                         ctypes.windll.shell32.ShellExecuteW(
                             None, 'runas', 'netsh',
-                            params,
+                            f'advfirewall firewall add rule name=IsolationBytes_Block_{ip} dir=out action=block remoteip={ip}',
                             None, 0  # SW_HIDE
                         )
                         return True, f'Blocked {ip} via Windows Firewall (elevated)'
                     except Exception:
                         return False, f'Admin required to block {ip} — run agent as administrator'
                 CREATE_NO_WINDOW = 0x08000000
-                result = safe_run(
+                result = subprocess.run(
                     ['netsh', 'advfirewall', 'firewall', 'add', 'rule',
                      f'name=IsolationBytes_Block_{ip}', 'dir=out', 'action=block',
                      f'remoteip={ip}'],
@@ -1335,24 +1205,24 @@ X-GNOME-Autostart-enabled=true
                 # macOS — use pfctl
                 import subprocess
                 # Add to pf table
-                safe_run(['pfctl', '-t', 'isolationbytes_blocked', '-T', 'add', ip],
+                subprocess.run(['pfctl', '-t', 'isolationbytes_blocked', '-T', 'add', ip],
                                capture_output=True, timeout=10)
                 # Ensure pf is enabled and table has a block rule
-                safe_run(['pfctl', '-e'], capture_output=True, timeout=10)
-                safe_run(['pfctl', '-t', 'isolationbytes_blocked', '-T', 'add', ip],
+                subprocess.run(['pfctl', '-e'], capture_output=True, timeout=10)
+                subprocess.run(['pfctl', '-t', 'isolationbytes_blocked', '-T', 'add', ip],
                                capture_output=True, timeout=10)
                 return True, f'Blocked {ip} via macOS pfctl'
             else:
                 # Linux — use iptables
                 import subprocess
-                result = safe_run(
+                result = subprocess.run(
                     ['iptables', '-A', 'OUTPUT', '-d', ip, '-j', 'DROP'],
                     capture_output=True, text=True, timeout=10
                 )
                 if result.returncode == 0:
                     return True, f'Blocked {ip} via iptables'
                 # Try with sudo
-                result = safe_run(
+                result = subprocess.run(
                     ['sudo', '-n', 'iptables', '-A', 'OUTPUT', '-d', ip, '-j', 'DROP'],
                     capture_output=True, text=True, timeout=10
                 )
@@ -1365,10 +1235,6 @@ X-GNOME-Autostart-enabled=true
     def _unblock_ip(self, ip):
         """Unblock an IP address using the OS-appropriate firewall."""
         import platform
-        try:
-            ip = self._validate_ip(ip)
-        except ValueError:
-            return False, f'Invalid IP or CIDR: {ip}'
         system = platform.system().lower()
         try:
             if system == 'windows':
@@ -1376,20 +1242,16 @@ X-GNOME-Autostart-enabled=true
                 is_admin = ctypes.windll.shell32.IsUserAnAdmin()
                 if not is_admin:
                     try:
-                        params = safe_list2cmdline([
-                            'advfirewall', 'firewall', 'delete', 'rule',
-                            f'name=IsolationBytes_Block_{ip}'
-                        ])
                         ctypes.windll.shell32.ShellExecuteW(
                             None, 'runas', 'netsh',
-                            params,
+                            f'advfirewall firewall delete rule name=IsolationBytes_Block_{ip}',
                             None, 0
                         )
                         return True, f'Unblocked {ip} via Windows Firewall (elevated)'
                     except Exception:
                         return False, f'Admin required to unblock {ip} — run agent as administrator'
                 CREATE_NO_WINDOW = 0x08000000
-                result = safe_run(
+                result = subprocess.run(
                     ['netsh', 'advfirewall', 'firewall', 'delete', 'rule',
                      f'name=IsolationBytes_Block_{ip}'],
                     capture_output=True, text=True, timeout=15,
@@ -1401,193 +1263,24 @@ X-GNOME-Autostart-enabled=true
                 return False, f'netsh failed: {err}'
             elif system == 'darwin':
                 import subprocess
-                safe_run(['pfctl', '-t', 'isolationbytes_blocked', '-T', 'delete', ip],
+                subprocess.run(['pfctl', '-t', 'isolationbytes_blocked', '-T', 'delete', ip],
                                capture_output=True, timeout=10)
                 return True, f'Unblocked {ip} via macOS pfctl'
             else:
                 import subprocess
-                result = safe_run(
+                result = subprocess.run(
                     ['iptables', '-D', 'OUTPUT', '-d', ip, '-j', 'DROP'],
                     capture_output=True, text=True, timeout=10
                 )
                 if result.returncode == 0:
                     return True, f'Unblocked {ip} via iptables'
-                result = safe_run(
+                result = subprocess.run(
                     ['sudo', '-n', 'iptables', '-D', 'OUTPUT', '-d', ip, '-j', 'DROP'],
                     capture_output=True, text=True, timeout=10
                 )
                 if result.returncode == 0:
                     return True, f'Unblocked {ip} via iptables (sudo)'
                 return False, f'iptables failed: {result.stderr.strip()}'
-        except Exception as e:
-            return False, str(e)
-
-    def _kill_switch_rule_name(self):
-        return 'IsolationBytes_KillSwitch'
-
-    def _is_kill_switch_active(self):
-        """Check whether the kill-switch firewall rule currently exists."""
-        import platform
-        system = platform.system().lower()
-        try:
-            if system == 'windows':
-                CREATE_NO_WINDOW = 0x08000000
-                result = safe_run(
-                    ['netsh', 'advfirewall', 'firewall', 'show', 'rule',
-                     f'name={self._kill_switch_rule_name()}'],
-                    capture_output=True, text=True, timeout=10,
-                    creationflags=CREATE_NO_WINDOW
-                )
-                return self._kill_switch_rule_name() in (result.stdout or '')
-            elif system == 'darwin':
-                result = safe_run(['pfctl', '-a', 'isolationbytes', '-s', 'rules'],
-                                   capture_output=True, text=True, timeout=10)
-                return 'block drop out' in (result.stdout or '')
-            else:
-                result = safe_run(['iptables', '-C', 'OUTPUT', '-j', 'DROP'],
-                                   capture_output=True, text=True, timeout=10)
-                return result.returncode == 0
-        except Exception:
-            return False
-
-    def _run_elevated(self, exe, args, timeout=20):
-        """Run exe with the 'runas' verb (triggers UAC) and BLOCK until the
-        elevated process actually finishes, unlike a bare ShellExecuteW call.
-        Returns True only if the process ran to completion with exit code 0;
-        returns False if the UAC prompt was denied/cancelled, the wait timed
-        out, or the elevated command itself failed."""
-        import ctypes
-        from ctypes import wintypes
-
-        SEE_MASK_NOCLOSEPROCESS = 0x00000040
-        SW_HIDE = 0
-        WAIT_OBJECT_0 = 0
-
-        class SHELLEXECUTEINFOW(ctypes.Structure):
-            _fields_ = [
-                ('cbSize', wintypes.DWORD),
-                ('fMask', ctypes.c_ulong),
-                ('hwnd', wintypes.HWND),
-                ('lpVerb', wintypes.LPCWSTR),
-                ('lpFile', wintypes.LPCWSTR),
-                ('lpParameters', wintypes.LPCWSTR),
-                ('lpDirectory', wintypes.LPCWSTR),
-                ('nShow', ctypes.c_int),
-                ('hInstApp', wintypes.HINSTANCE),
-                ('lpIDList', ctypes.c_void_p),
-                ('lpClass', wintypes.LPCWSTR),
-                ('hKeyClass', wintypes.HKEY),
-                ('dwHotKey', wintypes.DWORD),
-                ('hIconOrMonitor', wintypes.HANDLE),
-                ('hProcess', wintypes.HANDLE),
-            ]
-
-        sei = SHELLEXECUTEINFOW()
-        sei.cbSize = ctypes.sizeof(sei)
-        sei.fMask = SEE_MASK_NOCLOSEPROCESS
-        sei.hwnd = None
-        sei.lpVerb = 'runas'
-        sei.lpFile = exe
-        sei.lpParameters = safe_list2cmdline(args)
-        sei.lpDirectory = None
-        sei.nShow = SW_HIDE
-        sei.hInstApp = None
-
-        if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)):
-            return False
-        h_process = sei.hProcess
-        if not h_process:
-            return False
-        try:
-            wait_result = ctypes.windll.kernel32.WaitForSingleObject(h_process, int(timeout * 1000))
-            if wait_result != WAIT_OBJECT_0:
-                return False
-            exit_code = wintypes.DWORD(1)
-            ctypes.windll.kernel32.GetExitCodeProcess(h_process, ctypes.byref(exit_code))
-            return exit_code.value == 0
-        finally:
-            ctypes.windll.kernel32.CloseHandle(h_process)
-
-    def _toggle_kill_switch(self, enable):
-        """Block or restore ALL outbound traffic on this device using the
-        OS-appropriate firewall. This is a full network kill switch, unlike
-        _block_ip/_unblock_ip which target a single address."""
-        import platform
-        system = platform.system().lower()
-        rule_name = self._kill_switch_rule_name()
-        try:
-            if system == 'windows':
-                import ctypes
-                CREATE_NO_WINDOW = 0x08000000
-                is_admin = False
-                try:
-                    is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
-                except Exception:
-                    pass
-                if enable:
-                    if self._is_kill_switch_active():
-                        return True, 'Kill switch already active'
-                    args = ['advfirewall', 'firewall', 'add', 'rule',
-                            f'name={rule_name}', 'dir=out', 'action=block',
-                            'enable=yes', 'profile=any',
-                            'remoteip=0.0.0.0-255.255.255.255']
-                else:
-                    args = ['advfirewall', 'firewall', 'delete', 'rule', f'name={rule_name}']
-                if not is_admin:
-                    try:
-                        elevated_ok = self._run_elevated('netsh', args)
-                        if not elevated_ok:
-                            return False, ('Admin required to change the kill switch: the UAC '
-                                            'prompt was not approved, timed out, or the command failed')
-                        # ShellExecute only tells us the elevated process's exit code, not
-                        # whether the firewall rule actually ended up in the desired state -
-                        # verify directly before reporting success.
-                        now_active = self._is_kill_switch_active()
-                        if enable:
-                            if now_active:
-                                return True, 'Outbound traffic blocked (elevated)'
-                            return False, ('Elevated netsh command ran but the firewall rule was '
-                                            'not created - check Windows Firewall permissions')
-                        else:
-                            if not now_active:
-                                return True, 'Outbound traffic restored (elevated)'
-                            return False, ('Elevated netsh command ran but the firewall rule still '
-                                            'exists - check Windows Firewall permissions')
-                    except Exception:
-                        return False, 'Admin required to change the kill switch — run agent as administrator'
-                result = safe_run(['netsh'] + args, capture_output=True, text=True,
-                                   timeout=15, creationflags=CREATE_NO_WINDOW)
-                if result.returncode == 0:
-                    return True, ('Outbound traffic blocked' if enable else 'Outbound traffic restored')
-                err = (result.stderr or result.stdout or '').strip()
-                return False, f'netsh failed: {err}'
-            elif system == 'darwin':
-                if enable:
-                    safe_run(['pfctl', '-e'], capture_output=True, timeout=10)
-                    result = safe_run(
-                        ['sh', '-c', 'echo "block drop out all" | pfctl -a isolationbytes -f -'],
-                        capture_output=True, text=True, timeout=10)
-                else:
-                    result = safe_run(['pfctl', '-a', 'isolationbytes', '-F', 'rules'],
-                                       capture_output=True, text=True, timeout=10)
-                if result.returncode == 0:
-                    return True, ('Outbound traffic blocked' if enable else 'Outbound traffic restored')
-                return False, f'pfctl failed: {(result.stderr or result.stdout or "").strip()}'
-            else:
-                if enable:
-                    result = safe_run(['iptables', '-I', 'OUTPUT', '1', '-j', 'DROP'],
-                                       capture_output=True, text=True, timeout=10)
-                else:
-                    result = safe_run(['iptables', '-D', 'OUTPUT', '-j', 'DROP'],
-                                       capture_output=True, text=True, timeout=10)
-                if result.returncode == 0:
-                    return True, ('Outbound traffic blocked' if enable else 'Outbound traffic restored')
-                result = safe_run(['sudo', '-n', 'iptables'] +
-                                   (['-I', 'OUTPUT', '1', '-j', 'DROP'] if enable else ['-D', 'OUTPUT', '-j', 'DROP']),
-                                   capture_output=True, text=True, timeout=10)
-                if result.returncode == 0:
-                    return True, ('Outbound traffic blocked' if enable else 'Outbound traffic restored')
-                return False, f'iptables failed: {(result.stderr or "").strip()}'
         except Exception as e:
             return False, str(e)
 
@@ -1609,7 +1302,7 @@ X-GNOME-Autostart-enabled=true
             if ext not in ml_extensions:
                 return False, 0.0, '', 'ml_suspicious'
             file_size = os.path.getsize(filepath)
-            if file_size == 0:
+            if file_size == 0 or file_size > MAX_FILE_SIZE:
                 return False, 0.0, '', 'ml_suspicious'
             # Read file data (cap at 1MB for entropy calc)
             with open(filepath, 'rb') as f:
@@ -1894,9 +1587,8 @@ X-GNOME-Autostart-enabled=true
             base_dir = os.path.dirname(os.path.abspath(__file__))
             if base_dir not in sys.path:
                 sys.path.insert(0, base_dir)
-            from scan_pipeline import scan_file_yara
-            matches, _normalized = scan_file_yara(filepath)
-            return matches
+            from security.yara_scanner import scan_file_with_yara
+            return scan_file_with_yara(filepath)
         except Exception:
             pass
         # Fallback: load compiled rules directly with the yara module
@@ -2003,94 +1695,58 @@ X-GNOME-Autostart-enabled=true
         except Exception:
             return ''
 
-    def _effective_scan_dirs(self):
-        """Return non-overlapping scan roots.
-
-        Discovery adds a drive plus its common subdirectories, so the same
-        file used to be traversed several times per sweep. That inflated the
-        files-scanned counter and re-reported the same findings. Keep only the
-        outermost roots: scanning C:\\ already covers C:\\Windows.
-        """
-        normalized = []
-        seen = set()
-        for raw in self._scan_dirs or []:
-            try:
-                path = os.path.abspath(os.path.expanduser(str(raw)))
-            except (TypeError, ValueError, OSError):
-                continue
-            key = os.path.normcase(path)
-            if key and key not in seen:
-                seen.add(key)
-                normalized.append(path)
-
-        normalized.sort(key=lambda p: (len(os.path.normcase(p)), os.path.normcase(p)))
-        roots = []
-        root_keys = []
-        for path in normalized:
-            key = os.path.normcase(path)
-            prefix = key.rstrip(os.sep) + os.sep
-            if any(key == kept or key.startswith(kept.rstrip(os.sep) + os.sep)
-                   for kept in root_keys):
-                continue
-            roots.append(path)
-            root_keys.append(key)
-        return roots
-
-    def _scan_directory(self, dirpath, cycle_start=None, seen_files=None):
+    def _scan_directory(self, dirpath, max_files=MAX_FILES_PER_SCAN):
         findings = []
         if not os.path.isdir(dirpath):
             return findings
-        if seen_files is None:
-            seen_files = set()
-        try:
-            quarantine_root = os.path.normcase(os.path.abspath(QUARANTINE_DIR))
-        except Exception:
-            quarantine_root = ''
-        # Virtual filesystems contain no user files and can block forever.
-        skip_roots = {'/proc', '/sys', '/dev', '/run'}
+        scanned = 0
+        if not hasattr(self, '_skipped_files'):
+            self._skipped_files = set()
         for root, dirs, files in os.walk(dirpath):
-            if not self._running:
-                dirs[:] = []
-                break
-            root_key = os.path.normcase(os.path.abspath(root))
-            if quarantine_root and (
-                    root_key == quarantine_root
-                    or root_key.startswith(quarantine_root + os.sep)):
-                dirs[:] = []
-                continue
-            if root_key.rstrip('/') in skip_roots:
-                dirs[:] = []
-                continue
-            if _is_runtime_cache_path(root):
-                dirs[:] = []
-                continue
-            dirs[:] = [d for d in dirs
-                       if not _is_runtime_cache_path(os.path.join(root, d))]
             for filename in files:
-                if not self._running:
-                    dirs[:] = []
+                if (max_files > 0 and scanned >= max_files) or not self._running:
                     break
-                filepath = os.path.abspath(os.path.join(root, filename))
-                if _is_runtime_cache_path(filepath):
+                filepath = os.path.join(root, filename)
+                # Skip files we've already failed to access (persists across scan cycles)
+                if filepath in self._skipped_files:
                     continue
-                file_key = os.path.normcase(filepath)
-                if file_key in seen_files:
-                    continue
-                seen_files.add(file_key)
-                self._files_scanned += 1
-                # Publish progress on a time budget instead of every 25 files;
-                # a network post per 25 files made large scans crawl.
-                now = time.time()
-                if now - self._last_progress_report >= 5:
-                    self._last_progress_report = now
-                    self._report([], report_type='scan_progress')
                 try:
-                    # A file we blocked ourselves is already in the findings
-                    # store. Re-reporting it here created a second row for the
-                    # same threat on every sweep.
+                    if os.path.getsize(filepath) > MAX_FILE_SIZE:
+                        continue
+                    # Skip files we can't read (locked, permission denied)
+                    # BUT don't skip files we blocked ourselves — they're
+                    # still threats and need to stay in the findings list
                     if not os.access(filepath, os.R_OK):
+                        # Check if it's a file we blocked
+                        is_blocked = False
+                        blocked_ttype = 'yara_match'
+                        if isinstance(self._blocked_files, dict):
+                            if filepath in self._blocked_files:
+                                is_blocked = True
+                                blocked_ttype = self._blocked_files[filepath]
+                        elif filepath in self._blocked_files:
+                            is_blocked = True
+                        if is_blocked:
+                            # Already blocked — still report it as a finding
+                            # with the ORIGINAL threat type so dashboard
+                            # counters for ransomware/persistence stay populated
+                            findings.append({
+                                'path': filepath,
+                                'severity': 'high',
+                                'reason': f'Blocked threat (previously detected: {blocked_ttype})',
+                                'hash': '',
+                                'rule': 'blocked_threat',
+                                'tags': [],
+                                'threat_type': blocked_ttype,
+                                'description': 'File blocked in place by Isolation Bytes',
+                                'quarantined': False,
+                                'blocked': True,
+                            })
+                            continue
+                        self._skipped_files.add(filepath)
                         continue
                     matches = self._scan_file_yara(filepath)
+                    self._files_scanned += 1
                     if matches:
                         h = self._hash_file(filepath)
                         # Use the scanner's severity metadata (which includes
@@ -2191,12 +1847,10 @@ X-GNOME-Autostart-enabled=true
                             # Count as a blocked threat only for high/critical
                             # matches, not medium, to avoid inflating the
                             # dashboard counter with low-confidence hits.
-                            if _rank_of(highest) >= _rank_of('medium'):
-                                self._count_blocked_threat(filepath)
-                                # Contain first, then automatically quarantine confirmed
-                                # high/critical malware. _quarantine_file() delegates to
-                                # quarantine_utils, whose canonical destination is
-                                # %USERPROFILE%\AppData\Local\Temp\Defender_Quarantine.
+                            if _rank_of(highest) >= _rank_of('high'):
+                                self._threats_blocked += 1
+                                # Block in place only — no quarantine during scan.
+                                # Quarantine is a separate manual action from the dashboard.
                                 bok = self._block_file_in_place(filepath)
                                 if bok:
                                     for f in findings:
@@ -2212,17 +1866,8 @@ X-GNOME-Autostart-enabled=true
                                                 f['renamed'] = True
                                             else:
                                                 f['block_error'] = True
-                                # Quarantine confirmed high/critical YARA hits after
-                                # containment. Lower-severity matches remain for review.
-                                try:
-                                    if os.path.exists(filepath):
-                                        qok = self._quarantine_file(filepath)
-                                        self._mark_quarantine_result(findings, filepath, qok)
-                                except Exception as qe:
-                                    print(f'[QUARANTINE] Failed for {filepath}: {qe}')
                     # ML detection — always run, even on YARA-matched files
                     # so ransomware/persistence indicators are counted
-                    ml_suspicious = False
                     try:
                         ml_suspicious, ml_score, ml_reason, ml_ttype = self._ml_scan_file(filepath)
                         if ml_suspicious:
@@ -2236,6 +1881,13 @@ X-GNOME-Autostart-enabled=true
                                 existing['ml_reason'] = ml_reason
                                 if ml_ttype in ('ransomware', 'persistence'):
                                     existing['threat_type'] = ml_ttype
+                                    # Reclassify — count as ransomware/persistence
+                                    # not yara_match
+                                    existing['rule'] = f"{existing.get('rule','yara')}+ml_{ml_ttype}"
+                                elif ml_ttype == 'ml_suspicious':
+                                    # ML suspicious on a YARA-matched file:
+                                    # count as ML suspicious too
+                                    existing['ml_suspicious'] = True
                                 existing['tags'] = (existing.get('tags') or []) + ['ml', 'heuristic', ml_ttype]
                             else:
                                 blocked = self._block_file_in_place(filepath)
@@ -2256,76 +1908,46 @@ X-GNOME-Autostart-enabled=true
                                     self._register_blocked_file(filepath, ml_ttype)
                                 except Exception:
                                     pass
-                                self._count_blocked_threat(filepath)
-                            # Quarantine ML-only findings at a strong-confidence threshold.
-                            try:
-                                if ml_suspicious and ml_score >= 60 and os.path.exists(filepath):
-                                    qok = self._quarantine_file(filepath)
-                                    self._mark_quarantine_result(findings, filepath, qok)
-                            except Exception as qe:
-                                print(f'[QUARANTINE] ML quarantine failed for {filepath}: {qe}')
+                                self._threats_blocked += 1
                             print(f"[ML FINDING] {filepath} | type={ml_ttype} | score={ml_score} | {ml_reason}")
                     except Exception:
                         pass
-                    # Auto-quarantine fallback: if BOTH YARA and ML flagged
-                    # the file, move it to Defender_Quarantine instead of
-                    # leaving it blocked in place.
-                    if matches and ml_suspicious and os.path.exists(filepath):
-                        try:
-                            ok = self._quarantine_file(filepath)
-                            if self._mark_quarantine_result(findings, filepath, ok):
-                                print(f"[AUTO-QUARANTINE] {filepath} moved to Defender_Quarantine (YARA+ML)")
-                        except Exception as e:
-                            print(f"[AUTO-QUARANTINE] Failed {filepath}: {e}")
+                    scanned += 1
                 except Exception:
                     continue
+            if scanned >= max_files:
+                break
         return findings
-
-    def _mark_quarantine_result(self, findings, filepath, qok):
-        """Record quarantine success only when the original path is really gone."""
-        verified = bool(qok) and not os.path.exists(filepath)
-        for f in findings:
-            if f.get('path') != filepath:
-                continue
-            f['quarantined'] = verified
-            if verified:
-                f['blocked'] = False
-                f.pop('quarantine_error', None)
-            else:
-                f['quarantine_error'] = True
-        return verified
 
     def _block_file_in_place(self, filepath):
         """Block a malicious file in place by denying all NTFS permissions
         so it can't be executed, read, or modified. Works on Windows only.
         On non-Windows, falls back to removing execute permission via chmod."""
         try:
-            filepath = _resolve_local_path(filepath)
             if not os.path.exists(filepath):
-                return False
-            if _is_protected_path(filepath):
-                print(f"[BLOCK] Refusing to block protected system file: {filepath}")
                 return False
             if platform.system() == 'Windows':
                 import subprocess
-                # Use icacls to deny all permissions to Everyone
-                # This blocks execute, read, write without deleting the file
-                safe_run(
+                # Use icacls to deny all permissions to the current user
+                # and Everyone. We do NOT deny SYSTEM/Administrators so the
+                # agent (running elevated or as SYSTEM) can still unblock
+                # and quarantine the file later.
+                subprocess.run(
                     ['icacls', filepath, '/deny', 'Everyone:(RX,W,D)'],
                     capture_output=True, timeout=10,
                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
                 )
-                # Also deny SYSTEM and Administrators to prevent bypass
-                safe_run(
-                    ['icacls', filepath, '/deny', 'SYSTEM:(RX,W,D)'],
-                    capture_output=True, timeout=10,
-                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-                )
-                safe_run(
-                    ['icacls', filepath, '/deny', 'Administrators:(RX,W,D)'],
-                    capture_output=True, timeout=10,
-                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-                )
+                # Also deny the current user explicitly
+                try:
+                    username = os.environ.get('USERNAME', '')
+                    if username:
+                        subprocess.run(
+                            ['icacls', filepath, '/deny', f'{username}:(RX,W,D)'],
+                            capture_output=True, timeout=10,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                        )
+                except Exception:
+                    pass
                 # Set read-only attribute as extra layer
                 try:
                     os.chmod(filepath, 0o444)
@@ -2345,37 +1967,137 @@ X-GNOME-Autostart-enabled=true
     def _unblock_file(self, filepath):
         """Restore permissions on a previously blocked file."""
         try:
-            filepath = _resolve_local_path(filepath)
-            if not os.path.exists(filepath):
-                return False
+            # NOTE: os.path.exists() returns False for files with deny ACEs
+            # (ERROR_ACCESS_DENIED), so we can't use it to check if a blocked
+            # file exists. Instead, try the unblock operations directly — if
+            # the file doesn't exist, takeown/icacls will fail gracefully.
             if platform.system() == 'Windows':
                 import subprocess
-                safe_run(
+                # For system files owned by TrustedInstaller, take ownership
+                # first — otherwise icacls will fail even as admin.
+                fp_lower = filepath.lower()
+                is_system = (fp_lower.startswith('c:\\windows\\') or
+                             fp_lower.startswith('c:\\program files\\') or
+                             fp_lower.startswith('c:\\program files (x86)\\'))
+                if is_system:
+                    subprocess.run(
+                        ['takeown', '/f', filepath, '/a', '/d', 'y'],
+                        capture_output=True, timeout=10,
+                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                    )
+                    subprocess.run(
+                        ['icacls', filepath, '/grant', 'Administrators:(F)'],
+                        capture_output=True, timeout=10,
+                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                    )
+                # Remove deny ACEs for Everyone and the current user
+                subprocess.run(
                     ['icacls', filepath, '/remove:d', 'Everyone'],
                     capture_output=True, timeout=10,
                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
                 )
-                safe_run(
+                # Also remove old-style deny ACEs for SYSTEM/Admin
+                subprocess.run(
                     ['icacls', filepath, '/remove:d', 'SYSTEM'],
                     capture_output=True, timeout=10,
                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
                 )
-                safe_run(
+                subprocess.run(
                     ['icacls', filepath, '/remove:d', 'Administrators'],
                     capture_output=True, timeout=10,
                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
                 )
-                safe_run(
-                    ['icacls', filepath, '/grant', 'Everyone:(RX)'],
-                    capture_output=True, timeout=10,
-                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-                )
-                safe_run(
+                try:
+                    username = os.environ.get('USERNAME', '')
+                    if username:
+                        subprocess.run(
+                            ['icacls', filepath, '/remove:d', username],
+                            capture_output=True, timeout=10,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                        )
+                except Exception:
+                    pass
+                # Grant full control back to SYSTEM and Administrators
+                subprocess.run(
                     ['icacls', filepath, '/grant', 'SYSTEM:(F)'],
                     capture_output=True, timeout=10,
                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
                 )
-                safe_run(
+                subprocess.run(
+                    ['icacls', filepath, '/grant', 'Administrators:(F)'],
+                    capture_output=True, timeout=10,
+                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                )
+                try:
+                    os.chmod(filepath, 0o755)
+                except Exception:
+                    pass
+                # Now check if the file actually exists (after unblocking)
+                if not os.path.exists(filepath):
+                    return False
+                self._unregister_blocked_file(filepath)
+                return True
+            else:
+                if not os.path.exists(filepath):
+                    return False
+                os.chmod(filepath, 0o755)
+                self._unregister_blocked_file(filepath)
+                return True
+        except Exception:
+            return False
+            if platform.system() == 'Windows':
+                import subprocess
+                # For system files owned by TrustedInstaller, take ownership
+                # first — otherwise icacls will fail even as admin.
+                fp_lower = filepath.lower()
+                is_system = (fp_lower.startswith('c:\\windows\\') or
+                             fp_lower.startswith('c:\\program files\\') or
+                             fp_lower.startswith('c:\\program files (x86)\\'))
+                if is_system:
+                    subprocess.run(
+                        ['takeown', '/f', filepath, '/a', '/d', 'y'],
+                        capture_output=True, timeout=10,
+                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                    )
+                    subprocess.run(
+                        ['icacls', filepath, '/grant', 'Administrators:(F)'],
+                        capture_output=True, timeout=10,
+                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                    )
+                # Remove deny ACEs for Everyone and the current user
+                subprocess.run(
+                    ['icacls', filepath, '/remove:d', 'Everyone'],
+                    capture_output=True, timeout=10,
+                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                )
+                # Also remove old-style deny ACEs for SYSTEM/Admin
+                subprocess.run(
+                    ['icacls', filepath, '/remove:d', 'SYSTEM'],
+                    capture_output=True, timeout=10,
+                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                )
+                subprocess.run(
+                    ['icacls', filepath, '/remove:d', 'Administrators'],
+                    capture_output=True, timeout=10,
+                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                )
+                try:
+                    username = os.environ.get('USERNAME', '')
+                    if username:
+                        subprocess.run(
+                            ['icacls', filepath, '/remove:d', username],
+                            capture_output=True, timeout=10,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                        )
+                except Exception:
+                    pass
+                # Grant full control back to SYSTEM and Administrators
+                subprocess.run(
+                    ['icacls', filepath, '/grant', 'SYSTEM:(F)'],
+                    capture_output=True, timeout=10,
+                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                )
+                subprocess.run(
                     ['icacls', filepath, '/grant', 'Administrators:(F)'],
                     capture_output=True, timeout=10,
                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -2393,80 +2115,208 @@ X-GNOME-Autostart-enabled=true
         except Exception:
             return False
 
-    def _quarantine_file(self, filepath):
-        """Quarantine only after the artifact is verified and the active source is removed."""
+    def _get_quarantine_key(self):
+        """Fetch the AES-256 quarantine encryption key from the server.
+        Cached locally after first fetch."""
+        if hasattr(self, '_quarantine_key_cache') and self._quarantine_key_cache:
+            return self._quarantine_key_cache
         try:
-            filepath = _resolve_local_path(filepath)
-            if _is_protected_path(filepath) or not os.path.isfile(filepath):
-                return False
+            r = requests.get(f'{self.server_url}/agent/quarantine-key',
+                             headers=self._headers, verify=True, timeout=10)
+            if r.status_code == 200:
+                key = r.json().get('quarantine_aes_key', '')
+                if key:
+                    self._quarantine_key_cache = key
+                    return key
+        except Exception as e:
+            print(f"[QUARANTINE] Failed to fetch AES key: {e}")
+        return None
+
+    def _encrypt_file(self, filepath, key_b64):
+        """Encrypt a file with AES-256-CBC using the server-provided key.
+        Returns the path to the encrypted file, or None on failure."""
+        try:
+            import base64
+            import os as _os
+            from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+            from cryptography.hazmat.backends import default_backend
+            key = base64.b64decode(key_b64)
+            # Generate a random 16-byte IV
+            iv = _os.urandom(16)
+            cipher = Cipher(algorithms.AES(key), modes.CBC(iv), backend=default_backend())
+            encryptor = cipher.encryptor()
+            # Read file data
+            with open(filepath, 'rb') as f:
+                data = f.read()
+            # PKCS7 padding
+            pad_len = 16 - (len(data) % 16)
+            data += bytes([pad_len]) * pad_len
+            encrypted = encryptor.update(data) + encryptor.finalize()
+            # Write: IV (16 bytes) + encrypted data
+            enc_path = filepath + '.enc'
+            with open(enc_path, 'wb') as f:
+                f.write(iv)
+                f.write(encrypted)
+            return enc_path
+        except Exception as e:
+            print(f"[QUARANTINE] Encryption failed for {filepath}: {e}")
+            return None
+
+    def _decrypt_file(self, enc_path, key_b64, dest_path):
+        """Decrypt a file encrypted with _encrypt_file and write to dest_path."""
+        try:
+            import base64
+            from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+            from cryptography.hazmat.backends import default_backend
+            key = base64.b64decode(key_b64)
+            with open(enc_path, 'rb') as f:
+                iv = f.read(16)
+                encrypted = f.read()
+            cipher = Cipher(algorithms.AES(key), modes.CBC(iv), backend=default_backend())
+            decryptor = cipher.decryptor()
+            decrypted_padded = decryptor.update(encrypted) + decryptor.finalize()
+            # Remove PKCS7 padding
+            pad_len = decrypted_padded[-1]
+            decrypted = decrypted_padded[:-pad_len]
+            with open(dest_path, 'wb') as f:
+                f.write(decrypted)
+            return True
+        except Exception as e:
+            print(f"[QUARANTINE] Decryption failed for {enc_path}: {e}")
+            return False
+
+    def _quarantine_file(self, filepath):
+        """Move a malicious file into quarantine (AES-256 encrypted).
+        If the file was blocked in place (NTFS permissions denied), first
+        restore permissions so it can be moved. If quarantine fails, try
+        renaming with .blocked extension as fallback."""
+        try:
             os.makedirs(QUARANTINE_DIR, exist_ok=True)
-            if isinstance(self._blocked_files, dict) and filepath in self._blocked_files:
-                self._unblock_file(filepath)
-                time.sleep(0.5)
+            # NOTE: os.path.exists() returns False for files with deny ACEs
+            # (ERROR_ACCESS_DENIED), so we can't use it to check if a blocked
+            # file exists. If the file is in the blocked registry, unblock it
+            # first, THEN check existence.
+            is_blocked = False
+            if isinstance(self._blocked_files, dict):
+                if filepath in self._blocked_files:
+                    is_blocked = True
             elif filepath in self._blocked_files:
-                self._unblock_file(filepath)
-                time.sleep(0.5)
+                is_blocked = True
+            if is_blocked:
+                # Restore permissions so we can move the file
+                # Restore permissions so we can move the file
+                try:
+                    # For system files owned by TrustedInstaller, take
+                    # ownership first — otherwise icacls will fail even
+                    # as admin.
+                    fp_lower = filepath.lower()
+                    is_system = (fp_lower.startswith('c:\\windows\\') or
+                                 fp_lower.startswith('c:\\program files\\') or
+                                 fp_lower.startswith('c:\\program files (x86)\\'))
+                    if is_system:
+                        subprocess.run(
+                            ['takeown', '/f', filepath, '/a', '/d', 'y'],
+                            capture_output=True, timeout=10,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                        )
+                        subprocess.run(
+                            ['icacls', filepath, '/grant', 'Administrators:(F)'],
+                            capture_output=True, timeout=10,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                        )
+                    subprocess.run(
+                        ['icacls', filepath, '/remove:d', 'Everyone'],
+                        capture_output=True, timeout=10,
+                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                    )
+                    username = os.environ.get('USERNAME', '')
+                    if username:
+                        subprocess.run(
+                            ['icacls', filepath, '/remove:d', username],
+                            capture_output=True, timeout=10,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                        )
+                    # Also remove old-style deny ACEs for SYSTEM/Admin
+                    subprocess.run(
+                        ['icacls', filepath, '/remove:d', 'SYSTEM'],
+                        capture_output=True, timeout=10,
+                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                    )
+                    subprocess.run(
+                        ['icacls', filepath, '/remove:d', 'Administrators'],
+                        capture_output=True, timeout=10,
+                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                    )
+                    subprocess.run(
+                        ['icacls', filepath, '/grant', 'SYSTEM:(F)'],
+                        capture_output=True, timeout=10,
+                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                    )
+                    subprocess.run(
+                        ['icacls', filepath, '/grant', 'Administrators:(F)'],
+                        capture_output=True, timeout=10,
+                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                    )
+                except Exception:
+                    pass
+            # Now check if the file actually exists (after unblocking)
+            if not os.path.exists(filepath):
+                return False
+            # Try to clear read-only attribute before moving (common on Windows)
             try:
                 os.chmod(filepath, 0o777)
             except Exception:
                 pass
+            import hashlib
             h = hashlib.sha256(filepath.encode('utf-8', 'replace')).hexdigest()[:16]
             base = os.path.basename(filepath)
             dest = os.path.join(QUARANTINE_DIR, f"{h}_{base}.enc")
-            if os.path.exists(dest):
-                dest = os.path.join(QUARANTINE_DIR, f"{h}_{int(time.time() * 1000)}_{base}.enc")
-            tmp_dest = dest + '.tmp'
-            try:
-                with open(filepath, 'rb') as source:
-                    data = source.read()
-                with open(tmp_dest, 'wb') as target:
-                    target.write(data); target.flush(); os.fsync(target.fileno())
-                os.replace(tmp_dest, dest)
-                if not os.path.isfile(dest) or os.path.getsize(dest) != len(data):
-                    raise IOError('quarantine artifact verification failed')
-            except Exception as exc:
-                for candidate in (tmp_dest, dest):
+            # Encrypt the file with the server-side AES key
+            aes_key = self._get_quarantine_key()
+            if aes_key:
+                enc_path = self._encrypt_file(filepath, aes_key)
+                if enc_path:
+                    shutil.move(enc_path, dest)
+                    # Remove the original file
                     try:
-                        if os.path.exists(candidate): os.remove(candidate)
-                    except OSError:
+                        if os.path.exists(filepath):
+                            os.remove(filepath)
+                    except Exception:
                         pass
-                print(f"[QUARANTINE] Artifact creation failed for {filepath}: {exc}")
-                return False
-            try:
-                os.remove(filepath)
-            except PermissionError:
-                self._unblock_file(filepath)
-                try: os.remove(filepath)
-                except Exception: pass
-            except OSError:
-                pass
-            if os.path.exists(filepath):
-                try: os.remove(dest)
-                except OSError: pass
-                print(f"[QUARANTINE] Source removal failed; finding remains active: {filepath}")
-                return False
-            try:
-                with open(dest + '.meta', 'w', encoding='utf-8') as mf:
-                    mf.write(f"original_path={filepath}\n")
-                    mf.write(f"quarantined_at={datetime.datetime.now().isoformat()}\n")
-                    mf.write("quarantined=True\n")
-            except Exception as meta_exc:
-                print(f"[QUARANTINE] Metadata write failed for {filepath}: {meta_exc}")
+                else:
+                    # Encryption failed — fall back to plain move
+                    shutil.move(filepath, dest.replace('.enc', ''))
+                    dest = dest.replace('.enc', '')
+            else:
+                # No key available — fall back to plain move
+                shutil.move(filepath, dest.replace('.enc', ''))
+                dest = dest.replace('.enc', '')
+            # Write a metadata sidecar so files can be restored later.
+            meta = os.path.join(QUARANTINE_DIR, f"{h}_{base}.meta")
+            with open(meta, 'w', encoding='utf-8') as mf:
+                mf.write(f"original_path={filepath}\n")
+                mf.write(f"quarantined_at={datetime.datetime.now().isoformat()}\n")
+                mf.write(f"blocked_in_place=False\n")
+                mf.write(f"quarantined=True\n")
+                mf.write(f"encrypted={'true' if aes_key else 'false'}\n")
+            # Unregister from blocked files since it's now in quarantine
             self._unregister_blocked_file(filepath)
-            self._quarantined_count = len(self._list_quarantine())
+            # Also remove from unblocked list since it's now quarantined
+            if hasattr(self, '_unblocked_files') and filepath in self._unblocked_files:
+                self._unblocked_files.remove(filepath)
+            self._quarantined_count += 1
             return True
+        except PermissionError:
+            print(f"[QUARANTINE] Permission denied moving {filepath} — trying rename fallback")
+            return self._rename_block_fallback(filepath)
         except Exception as e:
-            print(f"[QUARANTINE] Failed to quarantine {filepath}: {e}")
-            return False
+            print(f"[QUARANTINE] Failed to quarantine {filepath}: {e} — trying rename fallback")
+            return self._rename_block_fallback(filepath)
 
     def _rename_block_fallback(self, filepath):
         """Last-resort fallback: rename the file with a .blocked extension
         so Windows won't execute it. Also set read-only attribute."""
         try:
-            filepath = _resolve_local_path(filepath)
-            if _is_protected_path(filepath):
-                print(f"[BLOCK] Refusing to rename protected system file: {filepath}")
-                return False
             if not os.path.exists(filepath):
                 return False
             blocked_path = filepath + '.blocked'
@@ -2485,7 +2335,7 @@ X-GNOME-Autostart-enabled=true
             if platform.system() == 'Windows':
                 try:
                     import subprocess
-                    safe_run(
+                    subprocess.run(
                         ['attrib', '+H', '+R', blocked_path],
                         capture_output=True, timeout=5,
                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -2505,12 +2355,13 @@ X-GNOME-Autostart-enabled=true
             if not os.path.isdir(QUARANTINE_DIR):
                 return result
             for entry in os.scandir(QUARANTINE_DIR):
-                if not entry.is_file() or not entry.name.endswith('.enc'):
+                if entry.is_file() and entry.name.endswith('.meta'):
                     continue
                 if entry.is_file():
                     meta_path = entry.path + '.meta'
                     original = ''
                     qtime = ''
+                    encrypted = False
                     if os.path.exists(meta_path):
                         with open(meta_path, 'r', encoding='utf-8') as mf:
                             for line in mf:
@@ -2518,36 +2369,85 @@ X-GNOME-Autostart-enabled=true
                                     original = line.split('=', 1)[1].strip()
                                 elif line.startswith('quarantined_at='):
                                     qtime = line.split('=', 1)[1].strip()
+                                elif line.startswith('encrypted='):
+                                    encrypted = line.split('=', 1)[1].strip().lower() == 'true'
                     result.append({
                         'filename': entry.name,
                         'path': entry.path,
                         'original_path': original,
                         'quarantined_at': qtime,
+                        'encrypted': encrypted,
                         'size': entry.stat().st_size,
                     })
         except Exception:
             pass
         return result
 
+    def _restore_quarantine_file(self, filename, destination=''):
+        """Restore a quarantined file to its original or specified path.
+        Decrypts the file if it was encrypted with AES."""
+        try:
+            # Prevent path traversal — only allow basenames
+            filename = os.path.basename(filename)
+            src = os.path.join(QUARANTINE_DIR, filename)
+            if not os.path.exists(src) or not src.startswith(QUARANTINE_DIR):
+                return False
+            dest = destination
+            is_encrypted = False
+            meta_path = src + '.meta'
+            if os.path.exists(meta_path):
+                with open(meta_path, 'r', encoding='utf-8') as mf:
+                    for line in mf:
+                        if line.startswith('original_path='):
+                            dest = line.split('=', 1)[1].strip()
+                        elif line.startswith('encrypted='):
+                            is_encrypted = line.split('=', 1)[1].strip().lower() == 'true'
+            if not dest:
+                return False
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            if is_encrypted and src.endswith('.enc'):
+                # Decrypt the file to the destination
+                aes_key = self._get_quarantine_key()
+                if aes_key:
+                    if not self._decrypt_file(src, aes_key, dest):
+                        print(f"[RESTORE] Decryption failed for {filename}")
+                        return False
+                else:
+                    print(f"[RESTORE] No AES key available for {filename}")
+                    return False
+            else:
+                shutil.move(src, dest)
+            # Restore permissions on the restored file
+            self._unblock_file(dest)
+            if os.path.exists(meta_path):
+                os.remove(meta_path)
+            self._quarantined_count = max(0, self._quarantined_count - 1)
+            return True
+        except Exception as e:
+            print(f"[RESTORE] Failed to restore {filename}: {e}")
+            return False
+
+    def _delete_quarantine_file(self, filename):
+        """Permanently delete a quarantined file."""
+        try:
+            # Prevent path traversal — only allow basenames
+            filename = os.path.basename(filename)
+            src = os.path.join(QUARANTINE_DIR, filename)
+            if not os.path.exists(src) or not src.startswith(QUARANTINE_DIR):
+                return False
+            os.remove(src)
+            meta_path = src + '.meta'
+            if os.path.exists(meta_path):
+                os.remove(meta_path)
+            self._quarantined_count = max(0, self._quarantined_count - 1)
+            return True
+        except Exception:
+            return False
+
     def _report(self, findings, report_type='scan'):
         try:
-            # Derive quarantine count from this agent's actual quarantine store; never use Defender history.
-            self._quarantined_count = len(self._list_quarantine())
-            # Count findings by type for cumulative counters. Identities are
-            # tracked so the same file+rule is counted once even though every
-            # sweep re-reports it to refresh its blocked/quarantined state.
+            # Count findings by type for cumulative counters
             for f in findings:
-                if not isinstance(f, dict):
-                    continue
-                try:
-                    key = (os.path.normcase(str(f.get('path') or '')),
-                           str(f.get('rule') or '').lower())
-                except Exception:
-                    key = None
-                if key is not None:
-                    if key in self._counted_finding_keys:
-                        continue
-                    self._counted_finding_keys.add(key)
                 ttype = (f.get('threat_type') or '').lower()
                 self._total_findings += 1
                 if ttype == 'ransomware':
@@ -2558,25 +2458,20 @@ X-GNOME-Autostart-enabled=true
                     self._total_ml += 1
                 elif ttype in ('yara_match', 'blocked') or f.get('rule'):
                     self._total_yara += 1
+                # Also count ML suspicious if flagged on a YARA finding
+                if f.get('ml_suspicious') and ttype != 'ml_suspicious':
+                    self._total_ml += 1
             data = {
                 'device_id': self.device_id,
                 'type': report_type,
                 'timestamp': datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 'files_scanned': self._files_scanned,
                 'quarantined_count': self._quarantined_count,
-                'threats_blocked': self._threats_blocked,
-                'scanning': self._scan_lock.locked(),
-                'scan_dirs': self._effective_scan_dirs(),
-                'total_findings': self._total_findings,
-                'total_ransomware': self._total_ransomware,
-                'total_persistence': self._total_persistence,
-                'total_yara': self._total_yara,
-                'total_ml': self._total_ml,
                 'findings': findings,
             }
             r = requests.post(f'{self.server_url}/agent/report',
                               json=data, headers=self._headers,
-                              verify=True, timeout=120)
+                              verify=True, timeout=15)
             if r.status_code != 200:
                 self._last_report_ok = False
                 self._last_report_error = f'HTTP {r.status_code}: {r.text[:200]}'
@@ -2590,66 +2485,18 @@ X-GNOME-Autostart-enabled=true
             return False
 
     def _scan_cycle(self):
-        # Only one full traversal may run at a time. Cloud-triggered scans and
-        # the continuous scanner share this same lock so a second trigger
-        # cannot reset or race the authoritative counters.
-        if not self._scan_lock.acquire(blocking=False):
-            print("[SCAN] Full traversal already running; ignoring duplicate trigger")
-            return
         all_findings = []
-        try:
-            # Keep the file counter cumulative across full traversals. A new
-            # traversal must not make the dashboard jump backward to zero.
-            # Threat-type totals are also cumulative.
-            seen_files = set()
-            for dirpath in self._effective_scan_dirs():
-                if not self._running:
-                    break
-                if os.path.isdir(dirpath):
-                    try:
-                        findings = self._scan_directory(dirpath, seen_files=seen_files)
-                        all_findings.extend(findings)
-                        # Report each directory's findings as soon as it
-                        # finishes so the dashboard indicators fill in during
-                        # the scan instead of only after the last directory.
-                        self._report(findings, report_type='scan' if findings else 'scan_progress')
-                    except Exception as e:
-                        print(f"[SCAN] Directory scan error for {dirpath}: {e}")
-                        self._report([], report_type='scan_progress')
-                        continue
-            # Blocked files are skipped during traversal (they are no longer
-            # readable), but they are still active threats. Include each of
-            # them once in the snapshot so the dashboard can still review,
-            # unblock, or quarantine them after a sweep.
-            reported = {os.path.normcase(str(f.get('path') or '')) for f in all_findings}
-            blocked_registry = self._blocked_files if isinstance(self._blocked_files, dict) else {}
-            for blocked_path, blocked_type in blocked_registry.items():
-                key = os.path.normcase(str(blocked_path))
-                if key in reported:
-                    continue
-                if not (os.path.exists(blocked_path) or os.path.exists(str(blocked_path) + '.blocked')):
-                    continue
-                all_findings.append({
-                    'path': blocked_path,
-                    'severity': 'high',
-                    'reason': f'Blocked threat (previously detected: {blocked_type})',
-                    'hash': '',
-                    'rule': 'blocked_threat',
-                    'tags': [],
-                    'threat_type': blocked_type or 'yara_match',
-                    'description': 'File blocked in place by Isolation Bytes',
-                    'quarantined': False,
-                    'blocked': True,
-                })
-            if all_findings:
-                print(f"[ALERT] Found {len(all_findings)} threat(s)! Types: {[f.get('threat_type','?') for f in all_findings]}")
-        finally:
-            # Release before reporting so the report carries scanning=False and
-            # the dashboard can finish polling the moment the sweep ends.
-            # scan_complete is the authoritative snapshot of this sweep: the
-            # cloud replaces the old findings with exactly this list.
-            self._scan_lock.release()
-            self._report(all_findings, report_type='scan_complete')
+        for dirpath in self._scan_dirs:
+            if not self._running:
+                break
+            if os.path.isdir(dirpath):
+                findings = self._scan_directory(dirpath)
+                all_findings.extend(findings)
+        if all_findings:
+            print(f"[ALERT] Found {len(all_findings)} threat(s)! Types: {[f.get('threat_type','?') for f in all_findings]}")
+            self._report(all_findings)
+        else:
+            self._report([], report_type='heartbeat_scan')
 
     def _scan_single_file(self, filepath):
         """Scan a single file and report findings immediately."""
@@ -2735,8 +2582,8 @@ X-GNOME-Autostart-enabled=true
                             self._register_blocked_file(filepath, threat_type)
                         except Exception:
                             pass
-                    if _rank_of(highest) >= _rank_of('medium'):
-                        self._count_blocked_threat(filepath)
+                    if _rank_of(highest) >= _rank_of('high'):
+                        self._threats_blocked += 1
                         # Block in place only — no quarantine during scan
                         bok = self._block_file_in_place(filepath)
                         if not bok:
@@ -2750,12 +2597,6 @@ X-GNOME-Autostart-enabled=true
                         else:
                             for f in findings:
                                 f['blocked'] = True
-                        try:
-                            if os.path.exists(filepath):
-                                qok = self._quarantine_file(filepath)
-                                self._mark_quarantine_result(findings, filepath, qok)
-                        except Exception as qe:
-                            print(f'[QUARANTINE] Single-file YARA quarantine failed for {filepath}: {qe}')
             # ML detection for single file scan — always run
             ml_suspicious, ml_score, ml_reason, ml_ttype = self._ml_scan_file(filepath)
             if ml_suspicious:
@@ -2786,13 +2627,7 @@ X-GNOME-Autostart-enabled=true
                         self._register_blocked_file(filepath, ml_ttype)
                     except Exception:
                         pass
-                    self._count_blocked_threat(filepath)
-                    try:
-                        if ml_score >= 60 and os.path.exists(filepath):
-                            qok = self._quarantine_file(filepath)
-                            self._mark_quarantine_result(findings, filepath, qok)
-                    except Exception as qe:
-                        print(f'[QUARANTINE] Single-file ML quarantine failed for {filepath}: {qe}')
+                    self._threats_blocked += 1
                     print(f"[ML FINDING] {filepath} | type={ml_ttype} | score={ml_score} | {ml_reason}")
             self._report(findings, report_type='single_file_scan')
             if findings:
@@ -2815,52 +2650,6 @@ X-GNOME-Autostart-enabled=true
                 if not self._running:
                     break
                 time.sleep(1)
-
-    def _voice_command_loop(self):
-        """Poll the cloud for queued voice commands and execute them locally."""
-        while self._running:
-            try:
-                r = requests.post(f'{self.server_url}/api/voice/agent/pending',
-                                  json={'device_id': self.device_id},
-                                  headers=self._headers,
-                                  verify=True, timeout=15)
-                if r.status_code == 200:
-                    for cmd in r.json().get('commands', []):
-                        threading.Thread(target=self._execute_voice_command,
-                                         args=(cmd,), daemon=True).start()
-            except Exception:
-                pass
-            for _ in range(5):
-                if not self._running:
-                    break
-                time.sleep(1)
-
-    def _execute_voice_command(self, cmd):
-        """Execute a queued voice command on this PC and post back the result."""
-        job_id = cmd.get('job_id')
-        raw = cmd.get('command', '')
-        apply_fix = bool(cmd.get('apply_fix', False))
-        try:
-            import voice_assistant
-            intent = voice_assistant.parse_intent(raw)
-            result = voice_assistant.run_command(intent, raw_command=raw, apply_fix=apply_fix)
-            self._post_voice_result(job_id, 'completed', result)
-        except ImportError:
-            self._post_voice_result(job_id, 'error',
-                                    'This agent build does not support voice commands yet.')
-        except Exception as e:
-            self._post_voice_result(job_id, 'error', str(e))
-
-    def _post_voice_result(self, job_id, status, result):
-        """Report a voice command result back to the cloud queue."""
-        try:
-            requests.post(f'{self.server_url}/api/voice/agent/result',
-                          json={'device_id': self.device_id, 'job_id': job_id,
-                                'status': status, 'result': result},
-                          headers=self._headers,
-                          verify=True, timeout=15)
-        except Exception:
-            pass
 
     def _network_scan_loop(self):
         """Background network device scanner — runs every 60 seconds.
@@ -2898,14 +2687,6 @@ X-GNOME-Autostart-enabled=true
             download_url = info.get('download_url', '')
             if not download_url or not server_sha:
                 return
-            # Validate the update URL matches the configured server to avoid SSRF
-            parsed_server = urlparse(self.server_url)
-            parsed_url = urlparse(download_url)
-            if (parsed_url.scheme != parsed_server.scheme or
-                    parsed_url.netloc != parsed_server.netloc or
-                    parsed_url.path != '/download/IsolationBytesAgent.exe'):
-                print(f"[agent] Ignoring untrusted update URL: {download_url}")
-                return
             # Compare versions — if server version is newer, download and replace
             if server_version <= AGENT_VERSION:
                 return
@@ -2937,7 +2718,7 @@ X-GNOME-Autostart-enabled=true
             # Write a batch script that waits for us to exit, then swaps.
             bat_path = current_exe + '.update.bat'
             old_path = current_exe + '.old'
-            restart_cmd = safe_list2cmdline([current_exe, '--server', self.server_url, f'--key={self.api_key}', '--auto-start'])
+            args = f'--server {self.server_url} --key={self.api_key} --auto-start'
             bat = f'''@echo off
 echo Updating IsolationBytesAgent...
 :wait
@@ -2945,14 +2726,14 @@ del "{old_path}" 2>nul
 move /y "{current_exe}" "{old_path}" 2>nul
 if exist "{current_exe}" goto wait
 move /y "{tmp_path}" "{current_exe}" 2>nul
-start "" {restart_cmd}
+start "" "{current_exe}" {args}
 del "{bat_path}" 2>nul
 '''
             with open(bat_path, 'w') as f:
                 f.write(bat)
             print(f"[agent] Update downloaded — restarting via {bat_path}")
             # Launch the updater batch file and exit
-            safe_popen(['cmd', '/c', bat_path], creationflags=0x08000000)
+            subprocess.Popen(['cmd', '/c', bat_path], creationflags=0x08000000)
             self._running = False
             os._exit(0)
         except Exception as e:
@@ -2971,34 +2752,18 @@ del "{bat_path}" 2>nul
                 time.sleep(1)
 
     def _scan_loop(self):
-        # No file-count or elapsed-time ceiling. Wait between full sweeps so the
-        # agent is not permanently stuck in "scanning", then wake immediately
-        # when the dashboard asks for a scan.
-        first_cycle = True
         while self._running:
-            if not first_cycle:
-                self._scan_requested.wait(timeout=SCAN_INTERVAL)
-            first_cycle = False
-            self._scan_requested.clear()
-            if not self._running:
-                break
             try:
                 self._scan_cycle()
-            except Exception as e:
-                print(f"[SCAN] Full traversal error: {e}")
+            except Exception:
+                pass
+            for _ in range(SCAN_INTERVAL):
+                if not self._running:
+                    break
+                time.sleep(1)
 
     def start(self):
         self._running = True
-        if not (self.device_token or self.api_key):
-            if not self._pair():
-                message = "No device credential. Use --pair-code from the website or configure --key."
-                print(f"[ERROR] {message}")
-                _startup_log(f"[ERROR] {message}")
-                self._running = False
-                return
-        elif self.pair_code and not self._pair():
-            self._running = False
-            return
         print(f"Starting Isolation Bytes Agent")
         print(f"  Server:  {self.server_url}")
         print(f"  Device:  {self.device_id}")
@@ -3019,10 +2784,7 @@ del "{bat_path}" 2>nul
                 pass
             time.sleep(2)
         else:
-            message = "Could not reach server. Check your internet connection."
-            print(f"[ERROR] {message}")
-            _startup_log(f"[ERROR] {message}")
-            self._running = False
+            print("[ERROR] Could not reach server. Check your internet connection.")
             return
 
         # Register
@@ -3033,24 +2795,14 @@ del "{bat_path}" 2>nul
                 break
             time.sleep(3)
         if not self._registered:
-            message = "Failed to register. Check your API key."
-            print(f"[ERROR] {message}")
-            _startup_log(f"[ERROR] {message}")
-            self._running = False
+            print("[ERROR] Failed to register. Check your API key.")
             return
 
         # Start heartbeat thread
         hb_thread = threading.Thread(target=self._heartbeat_loop, daemon=True, name='Heartbeat')
         hb_thread.start()
 
-        # Start voice command polling thread
-        voice_thread = threading.Thread(target=self._voice_command_loop, daemon=True, name='VoiceCommands')
-        voice_thread.start()
-
         # Start network device scan thread (background, non-blocking)
-        # Start a sweep as soon as the agent comes online, then every
-        # SCAN_INTERVAL seconds unless triggered sooner.
-        self._scan_requested.set()
         net_thread = threading.Thread(target=self._network_scan_loop, daemon=True, name='NetScan')
         net_thread.start()
 
@@ -3062,10 +2814,18 @@ del "{bat_path}" 2>nul
         update_thread = threading.Thread(target=self._update_loop, daemon=True, name='Updater')
         update_thread.start()
 
+        # Start the advanced EDR (ADR) protection engine
+        try:
+            from security.edr import get_edr_manager
+            get_edr_manager().start()
+            print("[OK] EDR protection engine started")
+        except Exception as _edr_exc:
+            print(f"[WARN] Could not start EDR engine: {_edr_exc}")
+
         print()
         print("Agent is running. Press Ctrl+C to stop.")
         print(f"  Heartbeats: every {HEARTBEAT_INTERVAL}s")
-        print(f"  Scans:      continuous full traversals (no file/time cap); {SCAN_INTERVAL}s legacy interval")
+        print(f"  Scans:      every {SCAN_INTERVAL}s")
         print(f"  Updates:    every {UPDATE_CHECK_INTERVAL}s")
         print(f"  Directories: {', '.join(self._scan_dirs)}")
         print()
@@ -3083,55 +2843,120 @@ del "{bat_path}" 2>nul
 
 
 def main():
-    _register_windows_uri_handler()
-    uri_pair_code = ''
-    argv = list(sys.argv[1:])
-    if argv:
-        uri_pair_code = _pair_code_from_uri(argv[0])
-        if uri_pair_code:
-            argv.pop(0)
     parser = argparse.ArgumentParser(description='Isolation Bytes Standalone Agent')
     parser.add_argument('--server', default=DEFAULT_SERVER,
                         help=f'Cloud server URL (default: {DEFAULT_SERVER})')
     parser.add_argument('--key', default=DEFAULT_API_KEY,
                         help='API key for authentication')
-    parser.add_argument('--key-file', default=None,
-                        help='Read the API key from a local file')
-    parser.add_argument('--pair-code', default=None,
-                        help='One-time code generated in the logged-in website dashboard')
-    parser.add_argument('--credential-file', default=None,
-                        help='Path for the device credential (default: local app data)')
     parser.add_argument('--device-id', default=None,
                         help='Custom device ID (default: WIN-<hostname>)')
     parser.add_argument('--auto-start', action='store_true',
                         help='Register the agent to start automatically on boot/login')
     parser.add_argument('--background', action='store_true',
                         help='Run the agent in the background (no terminal window)')
-    args = parser.parse_args(argv)
-    if uri_pair_code and not args.pair_code:
-        args.pair_code = uri_pair_code
-    api_key = _read_api_key_file(args.key_file) if args.key_file else args.key
-    if not api_key and not args.pair_code:
-        default_key_file = _ensure_api_key_file()
-        if os.path.isfile(default_key_file):
-            api_key = _read_api_key_file(default_key_file)
-    device_id = args.device_id or f'WIN-{socket.gethostname().upper()[:12]}'
+    parser.add_argument('--elevated', action='store_true',
+                        help='Internal flag: already elevated, do not re-launch')
+    args = parser.parse_args()
+
+    # Auto-elevate to admin/root so block/unblock/quarantine works on
+    # all files including system files.  Windows uses ShellExecuteW(runas),
+    # Linux/macOS use sudo with a pkexec fallback for desktop environments.
+    if not args.elevated:
+        system = platform.system()
+        need_elevate = False
+        if system == 'Windows':
+            import ctypes
+            need_elevate = not ctypes.windll.shell32.IsUserAnAdmin()
+        elif system in ('Linux', 'Darwin'):
+            need_elevate = os.geteuid() != 0 if hasattr(os, 'geteuid') else False
+
+        if need_elevate:
+            exe = sys.executable
+            script = os.path.abspath(__file__) if not getattr(sys, 'frozen', False) else ''
+            # Build the command args for the elevated instance
+            elev_args = ['--server', args.server, f'--key={args.key}', '--elevated']
+            if args.device_id:
+                elev_args.extend(['--device-id', args.device_id])
+            if args.auto_start:
+                elev_args.append('--auto-start')
+
+            if system == 'Windows':
+                import ctypes
+                cmd_args = ' '.join(elev_args)
+                if getattr(sys, 'frozen', False):
+                    ctypes.windll.shell32.ShellExecuteW(
+                        None, 'runas', exe, cmd_args, None, 0)
+                else:
+                    py_exe = exe
+                    if py_exe.lower().endswith('python.exe'):
+                        py_exe = py_exe.replace('python.exe', 'pythonw.exe')
+                    ctypes.windll.shell32.ShellExecuteW(
+                        None, 'runas', py_exe, f'"{script}" {cmd_args}', None, 0)
+            elif system == 'Linux':
+                # Try pkexec first (GUI prompt), fall back to sudo
+                import subprocess
+                if getattr(sys, 'frozen', False):
+                    cmd_list = ['pkexec', exe] + elev_args
+                else:
+                    cmd_list = ['pkexec', exe, script] + elev_args
+                try:
+                    subprocess.Popen(cmd_list,
+                                     stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL,
+                                     start_new_session=True)
+                except Exception:
+                    # No pkexec — try sudo (will prompt in terminal)
+                    if getattr(sys, 'frozen', False):
+                        cmd_list = ['sudo', '-b', exe] + elev_args
+                    else:
+                        cmd_list = ['sudo', '-b', exe, script] + elev_args
+                    try:
+                        subprocess.Popen(cmd_list,
+                                         stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL,
+                                         start_new_session=True)
+                    except Exception:
+                        pass
+            elif system == 'Darwin':
+                # macOS — use osascript to prompt for admin privileges
+                import subprocess
+                if getattr(sys, 'frozen', False):
+                    cmd_str = f'{exe} {" ".join(elev_args)}'
+                else:
+                    cmd_str = f'{exe} "{script}" {" ".join(elev_args)}'
+                applescript = (
+                    f'do shell script "{cmd_str}" '
+                    'with administrator privileges'
+                )
+                try:
+                    subprocess.Popen(
+                        ['osascript', '-e', applescript],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True)
+                except Exception:
+                    # Fall back to sudo
+                    if getattr(sys, 'frozen', False):
+                        cmd_list = ['sudo', '-b', exe] + elev_args
+                    else:
+                        cmd_list = ['sudo', '-b', exe, script] + elev_args
+                    try:
+                        subprocess.Popen(cmd_list,
+                                         stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL,
+                                         start_new_session=True)
+                    except Exception:
+                        pass
+            # Exit this non-elevated instance — the elevated one takes over
+            sys.exit(0)
 
     agent = StandaloneAgent(
         server_url=args.server,
-        api_key=api_key,
-        device_id=device_id,
-        pair_code=args.pair_code,
-        credential_file=args.credential_file,
+        api_key=args.key,
+        device_id=args.device_id,
     )
 
-    # A packaged agent is intended to provide persistent real-time protection.
-    # Register it on every launch so opening the EXE once also enables future
-    # logon startup, even when the launcher omitted --auto-start.
-    should_auto_start = args.auto_start or (
-        platform.system().lower() == 'windows' and getattr(sys, 'frozen', False)
-    )
-    if should_auto_start:
+    if args.auto_start:
         ok, msg = agent._toggle_startup(True)
         print(f"[STARTUP] {msg}")
         if not ok:
@@ -3144,23 +2969,15 @@ def main():
         if system == 'windows' and exe.lower().endswith('python.exe'):
             exe = exe.replace('python.exe', 'pythonw.exe')
         script = os.path.abspath(__file__)
-        # Use validated agent attributes instead of raw argparse values
-        cmd = [exe, script, '--server', agent.server_url]
-        if args.key_file:
-            cmd.extend(['--key-file', args.key_file])
-        elif agent.device_token:
-            cmd.extend(['--credential-file', agent.credential_file])
-        else:
-            cmd.append(f'--key={agent.api_key}')
-        if agent.device_id:
-            cmd.append('--device-id')
-            cmd.append(agent.device_id)
+        cmd = [exe, script, '--server', args.server, f'--key={args.key}']
+        if args.device_id:
+            cmd.extend(['--device-id', args.device_id])
         kwargs = {'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL}
         if system == 'windows':
             kwargs['creationflags'] = 0x08000000  # CREATE_NO_WINDOW
         else:
             kwargs['start_new_session'] = True  # detach from terminal on Linux/macOS
-        safe_popen(cmd, **kwargs)
+        subprocess.Popen(cmd, **kwargs)
         print("Agent started in background.")
         return
 

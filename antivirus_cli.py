@@ -3,7 +3,6 @@ import os
 import shutil
 import sys
 import argparse
-import urllib.parse
 
 POWERSHELL_PATH = shutil.which('powershell') or 'powershell'
 import os
@@ -269,8 +268,7 @@ def update_defender_signatures():
         try:
             result = subprocess.run(  # nosem; nosec B603
                 [POWERSHELL_PATH, '-Command', 'Update-MpSignature'],
-                capture_output=True, text=True,
-                creationflags=0x08000000
+                capture_output=True, text=True
             )
             if result.returncode == 0:
                 print("Windows Defender signatures updated successfully.")
@@ -295,28 +293,12 @@ def update_defender_signatures():
         except Exception as e:
             print(f"Error updating ClamAV signatures: {e}")
 
-def _validate_update_url(url):
-    """Ensure the update URL is a plain http(s) URL with a host and no embedded credentials."""
-    try:
-        p = urllib.parse.urlparse(url)
-        if p.scheme not in ('http', 'https') or not p.hostname:
-            return False
-        if p.username is not None or p.password is not None:
-            return False
-        return True
-    except Exception:
-        return False
-
-
 def check_for_app_update(current_version, update_url):
     """
     Check for a new version of the app from a remote source.
     update_url: URL to a text file with the latest version string.
     """
     import requests
-    if not _validate_update_url(update_url):
-        print('Invalid update URL')
-        return False
     try:
         resp = requests.get(update_url, timeout=10)
         resp.raise_for_status()

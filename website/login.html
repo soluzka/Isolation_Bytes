@@ -107,6 +107,7 @@
                     <button class="btn" onclick="openPublicPage('activate')">Activate / Login</button>
                     <a class="btn" href="/install" target="_blank">Install</a>
                     <a class="btn" href="/login" target="_blank">Admin</a>
+                    <button class="btn" onclick="showPage('adminLicensePage')">Manage Licenses</button>
                 </div>
             </div>
         </div>
@@ -115,12 +116,9 @@
         <div id="purchasePage" class="page">
             <div class="card">
                 <h2>Purchase Antivirus Server</h2>
-                <p class="price">$10 every two years</p>
+                <p class="price">$9.99 one-time purchase — permanent license</p>
                 <p class="steps">
-                    Pay $10 every two years for a license tied to your machine. Renews automatically after two years.
-                </p>
-                <p class="steps" style="background:#0d1b2a; padding:12px; border-radius:6px; border:1px solid #415a77;">
-                    <strong style="color:#90e0ef;">90-day free trial:</strong> Try it free for 90 days — you won't be charged until the trial ends.
+                    Pay $9.99 once for a permanent license tied to your machine. No subscriptions, no renewals, no recurring charges.
                 </p>
                 <p class="steps" style="background:#0d1b2a; padding:12px; border-radius:6px; border:1px solid #415a77;">
                     <strong style="color:#90e0ef;">How it works:</strong><br>
@@ -208,7 +206,27 @@
             </div>
         </div>
 
-        <!-- ADMIN LICENSE MANAGEMENT PAGE REMOVED -->
+        <!-- ADMIN LICENSE MANAGEMENT PAGE -->
+        <div id="adminLicensePage" class="page">
+            <div class="card">
+                <h2>License Management (Admin)</h2>
+                <p style="color:#bde0fe;">View, revoke, and delete self-hosted license keys.</p>
+                <p style="color:#ffd166;font-size:0.85rem;">License keys are generated automatically after Stripe payment. Manual generation is disabled.</p>
+
+                <div class="btn-row" style="margin-top:12px;">
+                    <button class="btn primary" onclick="adminLoadLicenses()">Refresh List</button>
+                    <button class="btn" onclick="showPage('homePage')">Back</button>
+                </div>
+                <div id="genResult" class="status"></div>
+            </div>
+
+            <div class="card">
+                <h3 style="color:#90e0ef;">All Licenses</h3>
+                <div id="licenseListContainer" style="margin-top:12px;">
+                    <p style="color:#778da9;">Click "Refresh List" to load licenses.</p>
+                </div>
+            </div>
+        </div>
     </div>
 
     <script>
@@ -260,7 +278,7 @@
             document.body.removeChild(a);
         }
         function showPage(pageId) {
-            var ids = ['homePage','purchasePage','activatePage'];
+            var ids = ['homePage','purchasePage','activatePage','adminLicensePage'];
             for (var i = 0; i < ids.length; i++) {
                 var el = document.getElementById(ids[i]);
                 if (el) { el.className = 'page'; }
@@ -455,12 +473,12 @@
         }
 
         function buildPaymentUrl(mid) {
-            // Pass machine_id as Stripe client_reference_id — Payment Links
-            // support it and it comes back in the checkout session so
-            // /purchase-success can auto-activate the license.
+            // Pass machine_id as a Stripe checkout custom field so it comes
+            // back in the redirect URL after payment. The server's
+            // /purchase-success endpoint uses it to auto-activate the license.
             if (!PAYMENT_URL) return '';
             var sep = PAYMENT_URL.indexOf('?') === -1 ? '?' : '&';
-            var url = PAYMENT_URL + sep + 'client_reference_id=' + encodeURIComponent(mid || '');
+            var url = PAYMENT_URL + sep + 'checkout[custom][machine_id]=' + encodeURIComponent(mid || '');
             // Stripe Payment Links support client_reference_id and prefilled
             // custom fields. The redirect after payment goes to the success_url
             // configured in the Stripe dashboard, which should be:
@@ -503,12 +521,54 @@
         }
 
         // ---- Admin license management ----
-        function escapeHtml(s) {
-            return String(s == null ? '' : s).replace(/[&<>"']/g, function(m) {
-                return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m];
-            });
+        function adminLoadLicenses() {
+            var container = document.getElementById('licenseListContainer');
+            container.innerHTML = '<p style="color:#778da9;">Loading...</p>';
+            fetch('/api/license/list').then(function(r){
+                if (r.status === 401) { container.innerHTML = '<p style="color:#ff6b6b;">Admin login required. <a href="/login" style="color:#00b4d8;">Login here</a></p>'; return null; }
+                return r.json();
+            }).then(function(data){
+                if (!data) return;
+                var licenses = data.licenses || [];
+                if (licenses.length === 0) {
+                    container.innerHTML = '<p style="color:#778da9;">No licenses generated yet.</p>';
+                    return;
+                }
+                var html = '<table style="width:100%;border-collapse:collapse;font-size:0.85rem;">';
+                html += '<tr style="border-bottom:1px solid #415a77;color:#90e0ef;text-align:left;">';
+                html += '<th style="padding:6px;">ID</th><th>Tier</th><th>Customer</th><th>Devices</th><th>Revoked</th><th>Actions</th></tr>';
+                for (var i = 0; i < licenses.length; i++) {
+                    var lic = licenses[i];
+                    var revoked = lic.revoked ? 'Yes' : 'No';
+                    var revokeBtn = lic.revoked ?
+                        '<button class="btn" style="padding:4px 10px;font-size:0.8rem;" onclick="adminUnrevokeLicense(\'' + lic.license_id + '\')">Unrevoke</button>' :
+                        '<button class="btn" style="padding:4px 10px;font-size:0.8rem;" onclick="adminRevokeLicense(\'' + lic.license_id + '\')">Revoke</button>';
+                    html += '<tr style="border-bottom:1px solid #1b263b;">';
+                    html += '<td style="padding:6px;font-family:monospace;font-size:0.75rem;">' + lic.license_id.substring(0,20) + '...</td>';
+                    html += '<td>' + lic.tier + '</td>';
+                    html += '<td>' + (lic.customer || 'N/A') + '</td>';
+                    html += '<td>' + (lic.activations_count || 0) + '/' + (lic.max_devices || 1) + '</td>';
+                    html += '<td style="color:' + (lic.revoked ? '#ff6b6b' : '#6be') + ';">' + revoked + '</td>';
+                    html += '<td>' + revokeBtn +
+                        ' <button class="btn" style="padding:4px 10px;font-size:0.8rem;color:#ff6b6b;" onclick="adminDeleteLicense(\'' + lic.license_id + '\')">Delete</button></td>';
+                    html += '</tr>';
+                }
+                html += '</table>';
+                container.innerHTML = html;
+            }).catch(function(){ container.innerHTML = '<p style="color:#ff6b6b;">Could not load licenses.</p>'; });
         }
 
+        function adminRevokeLicense(id) {
+            if (!confirm('Revoke this license? It will stop working immediately.')) return;
+            fetch('/api/license/' + id + '/revoke', {method: 'POST'}).then(function(r){ return r.json(); }).then(function(){ adminLoadLicenses(); });
+        }
+        function adminUnrevokeLicense(id) {
+            fetch('/api/license/' + id + '/unrevoke', {method: 'POST'}).then(function(r){ return r.json(); }).then(function(){ adminLoadLicenses(); });
+        }
+        function adminDeleteLicense(id) {
+            if (!confirm('Permanently delete this license? This cannot be undone.')) return;
+            fetch('/api/license/' + id, {method: 'DELETE'}).then(function(r){ return r.json(); }).then(function(){ adminLoadLicenses(); });
+        }
 
         function initPage() {
             var mid = null;

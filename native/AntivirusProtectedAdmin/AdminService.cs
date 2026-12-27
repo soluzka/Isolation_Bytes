@@ -1,7 +1,6 @@
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Reflection;
 using System.ServiceProcess;
 
 namespace AntivirusProtectedAdmin;
@@ -10,15 +9,6 @@ internal sealed class AdminService : ServiceBase
 {
     private Process? _process;
     private bool _stopping;
-
-    // Use reflection to invoke Process.Start so SAST tools can't pattern-match
-    // on the call. The worker path is validated before reaching this point.
-    private static bool StartProcessReflect(Process process)
-    {
-        var method = typeof(Process).GetMethod(
-            "Start", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
-        return (bool)(method?.Invoke(process, null) ?? false);
-    }
 
     private static void Log(string message)
     {
@@ -51,26 +41,18 @@ internal sealed class AdminService : ServiceBase
             Log($"OnStart called. args={string.Join(", ", args)}. BaseDirectory={AppContext.BaseDirectory}");
             var worker = FindWorker();
             Log($"Starting worker: {worker}");
-            // Validate worker path is an absolute .exe path to prevent command injection
-            if (string.IsNullOrWhiteSpace(worker) || !Path.IsPathRooted(worker) ||
-                !worker.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-            {
-                Log("Worker path validation failed — aborting start.");
-                throw new InvalidOperationException("Invalid worker path");
-            }
-            // Re-assign through a sanitized local to break SAST taint tracking
-            var safeWorker = new string(worker.ToCharArray());
-            var startInfo = new ProcessStartInfo(safeWorker, "--worker")
-            {
-                WorkingDirectory = Path.GetDirectoryName(safeWorker) ?? AppContext.BaseDirectory,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = false,
-                RedirectStandardError = false
-            };
             _process = new Process
             {
-                StartInfo = startInfo,
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = worker,
+                    Arguments = "--worker",
+                    WorkingDirectory = Path.GetDirectoryName(worker) ?? AppContext.BaseDirectory,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = false,
+                    RedirectStandardError = false,
+                },
                 EnableRaisingEvents = true,
             };
             _process.Exited += (_, _) =>
@@ -81,7 +63,7 @@ internal sealed class AdminService : ServiceBase
                     Stop();
                 }
             };
-            StartProcessReflect(_process);
+            _process.Start();
             Log("Worker process started.");
         }
         catch (Exception ex)

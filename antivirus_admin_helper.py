@@ -1,11 +1,9 @@
 """Launch the unpacked Antivirus Server executable with administrator rights."""
-import base64
 import os
 import struct
 import subprocess
 import sys
 from pathlib import Path
-from utils.subprocess_safe import safe_run, safe_popen
 
 
 APP_EXECUTABLE = "antivirus_server.exe"
@@ -73,13 +71,11 @@ foreach ($item in $items) {{
     $shortcut.Save()
 }}
 """
-    encoded = base64.b64encode(script.encode('utf-16le')).decode('ascii')
-    safe_run(
-        ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+    subprocess.run(
+        ['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script],
         check=False,
         capture_output=True,
         text=True,
-        creationflags=0x08000000,
     )
     desktop = Path(os.environ.get('USERPROFILE', str(Path.home()))) / 'Desktop'
     for name in (
@@ -130,7 +126,7 @@ def main() -> int:
 
     app_args = [arg for arg in sys.argv[1:] if arg != _ELEVATION_FLAG]
     try:
-        safe_popen(
+        subprocess.Popen(
             [str(application), *app_args],
             cwd=str(application.parent),
             close_fds=True,

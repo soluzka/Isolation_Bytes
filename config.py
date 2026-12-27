@@ -3,26 +3,11 @@ Central configuration module for all network and crypto settings.
 Import this module wherever you need access to API keys, endpoints, or encryption settings.
 """
 import os
-import sys
 import shutil
-import platform
-import logging
-import subprocess
-import getpass
-import stat
 from dotenv import dotenv_values, load_dotenv
 
-logger = logging.getLogger(__name__)
-
 # --- Base Directory ---
-def get_basedir():
-    if 'ANTIVIRUS_RUNTIME_DIR' in os.environ:
-        return os.environ['ANTIVIRUS_RUNTIME_DIR']
-    if getattr(sys, 'frozen', False):
-        return os.path.dirname(sys.executable)
-    return os.path.dirname(os.path.abspath(__file__))
-
-BASEDIR = get_basedir()
+BASEDIR = os.path.dirname(os.path.abspath(__file__))
 
 # Load packaged/source environment files relative to the application instead of
 # relying only on the current working directory. In a frozen onedir build,
@@ -82,10 +67,19 @@ SAFE_API_URL = os.environ.get('SAFE_API_URL', 'http://localhost:5000/api/safe_do
 HTTPBL_API_KEY = os.environ.get('HTTPBL_API_KEY', '')  # Set this in your .env or system environment
 
 # Encrypted/quarantine folders
-QUARANTINE_FOLDER = os.path.join(
-    os.environ.get('USERPROFILE', os.path.expanduser('~')),
-    'AppData', 'Local', 'Temp', 'Defender_Quarantine'
-)
+import sys
+import platform
+
+def get_basedir():
+    if 'ANTIVIRUS_RUNTIME_DIR' in os.environ:
+        return os.environ['ANTIVIRUS_RUNTIME_DIR']
+    if getattr(sys, 'frozen', False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.abspath(__file__))
+
+BASEDIR = get_basedir()
+import tempfile
+QUARANTINE_FOLDER = os.path.join(tempfile.gettempdir(), 'Defender_Quarantine')
 FAILED_QUARANTINE_FOLDER = os.path.join(BASEDIR, 'failed_quarantine')
 ENCRYPTED_FOLDER = os.path.join(BASEDIR, 'encrypted')
 
@@ -93,8 +87,13 @@ ENCRYPTED_FOLDER = os.path.join(BASEDIR, 'encrypted')
 for folder in [QUARANTINE_FOLDER, FAILED_QUARANTINE_FOLDER, ENCRYPTED_FOLDER]:
     os.makedirs(folder, exist_ok=True)
 
+# --- Feature Flags ---
+USE_YARA = True  # Set to True to enable YARA scanning
+
 # Set strict permissions on quarantine folders
 if platform.system() == 'Windows':
+    import subprocess
+    import getpass
     username = getpass.getuser()
     for folder in [QUARANTINE_FOLDER, FAILED_QUARANTINE_FOLDER]:
         try:
@@ -103,13 +102,13 @@ if platform.system() == 'Windows':
                 '/inheritance:r',
                 f'/grant:r', f'{username}:F',
                 '/remove', 'Users', 'Everyone'
-            ], check=True, capture_output=True,
-                creationflags=0x08000000)
+            ], check=True, capture_output=True)
         except Exception as e:
-            logger.warning(f'Could not set Windows ACLs on {folder}: {e}')
+            print(f'Could not set Windows ACLs on {folder}: {e}')
 else:
+    import stat
     for folder in [QUARANTINE_FOLDER, FAILED_QUARANTINE_FOLDER]:
         try:
             os.chmod(folder, stat.S_IRWXU)  # nosec B103
         except Exception as e:
-            logger.warning(f'Could not set chmod 700 on {folder}: {e}')
+            print(f'Could not set chmod 700 on {folder}: {e}')

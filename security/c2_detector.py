@@ -1,6 +1,8 @@
 from utils.paths import get_resource_path
 import os
+
 import logging
+import os
 import time
 import threading
 import socket
@@ -83,16 +85,19 @@ class C2Detector:
             malicious_ip_file = os.path.join(basedir, "malicious_ips.log")
             
             if os.path.exists(malicious_ip_file):
-                with open(get_resource_path(malicious_ip_file), 'r', encoding='utf-8') as f:
+                with open(get_resource_path(os.path.join(malicious_ip_file)), 'r') as f:
                     for line in f:
                         line = line.strip()
                         if line and not line.startswith('#'):
-                            # Validate IP format before adding
-                            try:
-                                ipaddress.ip_address(line)
-                                ips.add(line)
-                            except ValueError:
-                                self.logger.warning(f"Invalid IP format in malicious_ips.log: {line}")
+                            ips.add(line)
+            
+            # Add some known malicious IPs for demonstration
+            known_bad = [
+                "185.156.73.54",
+                "103.101.103.78",
+                "5.188.206.100",
+            ]
+            ips.update(known_bad)
             
         except Exception as e:
             self.logger.error(f"Error loading malicious IPs: {e}")

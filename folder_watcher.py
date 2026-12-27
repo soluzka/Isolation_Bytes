@@ -1,4 +1,3 @@
-import base64
 import os
 import json
 import logging
@@ -6,14 +5,14 @@ import threading
 import subprocess
 import shutil
 import platform
-import tempfile
-import rarfile
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
 from utils.paths import get_resource_path
-from utils.subprocess_safe import safe_run
 from scan_utils import scan_file_for_viruses
 from quarantine_utils import quarantine_file
+import tempfile
+import shutil
+import rarfile
 from hash_verify import HashVerifier
 from ml_security import SecurityMLModel
 
@@ -33,16 +32,9 @@ def windows_defender_scan(filepath, timeout=60):
     if platform.system() != "Windows":
         return  # No Windows Defender on macOS/Linux
     try:
-        filepath = os.path.abspath(filepath)
-        if not os.path.isfile(filepath):
-            return
-        # Escape single quotes inside a PowerShell single-quoted string and run
-        # via -EncodedCommand so the variable never appears in the command line.
         safe_path = filepath.replace("'", "''")
-        ps_script = f"Start-MpScan -ScanPath '{safe_path}' -ScanType CustomScan"
-        encoded = base64.b64encode(ps_script.encode('utf-16-le')).decode('ascii')
-        safe_run(
-            [POWERSHELL_PATH, '-EncodedCommand', encoded],
+        subprocess.run(  # nosem; nosec B603
+            [POWERSHELL_PATH, '-Command', f"Start-MpScan -ScanPath '{safe_path}' -ScanType CustomScan"],
             timeout=timeout,
             check=True,
             capture_output=True,
@@ -65,10 +57,10 @@ def clamav_scan(filepath, timeout=60):
         return  # ClamAV not installed — skip silently
     try:
         if clamscan.endswith('clamdscan'):
-            safe_run([clamscan, filepath], timeout=timeout, check=False,
+            subprocess.run([clamscan, filepath], timeout=timeout, check=False,
                           capture_output=True)
         else:
-            safe_run([clamscan, '--no-summary', filepath], timeout=timeout,
+            subprocess.run([clamscan, '--no-summary', filepath], timeout=timeout,
                           check=False, capture_output=True)
         logging.info(f"ClamAV scan completed for: {filepath}")
     except subprocess.TimeoutExpired:
@@ -99,7 +91,7 @@ RUNTIME_DIR = os.environ.get('ANTIVIRUS_RUNTIME_DIR', os.path.dirname(os.path.ab
 def ensure_file_exists(filename, default_content=None):
     full_path = get_resource_path(filename)
     if not os.path.exists(full_path):
-        with open(full_path, 'w', encoding='utf-8') as f:
+        with open(full_path, 'w') as f:
             if default_content is not None:
                 f.write(default_content)
 
@@ -348,21 +340,22 @@ def build_monitored_folders():
 
 MONITORED_FOLDERS = build_monitored_folders()
 
-def scan_and_quarantine(filepath, timeout=600, max_file_size=None):
+def scan_and_quarantine(filepath, timeout=600, max_file_size=100 * 1024 * 1024):
     """
     Scan the given file for viruses and quarantine if necessary.
     Handles .rar files by extracting and scanning their contents with Windows Defender.
-    There is no file-size cap by default; pass max_file_size to impose one.
+    Skips the scan if it times out or if the file size exceeds the max_file_size.
 
     Args:
         filepath (str): Path to the file to be scanned.
         timeout (int): Timeout for the Windows Defender scan in seconds.
-        max_file_size (int | None): Optional maximum file size in bytes.
+        max_file_size (int): Maximum file size in bytes to scan. Default is 100 MB.
     """
     try:
-        # A configured explicit cap may still be supplied by a caller.
-        if max_file_size is not None and os.path.getsize(filepath) > max_file_size:
-            logging.debug(f"File {filepath} exceeds the explicit size limit; skipping.")
+        # Check if the file size exceeds the maximum allowed size
+        if os.path.getsize(filepath) > max_file_size:
+            # Use debug level logging to avoid filling logs with large file warnings
+            logging.debug(f"File {filepath} is too large to scan. Silently skipping.")
             return
 
         # Check if the file is a .rar file

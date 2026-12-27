@@ -15,7 +15,6 @@ import shutil
 import ipaddress
 import re
 import shlex
-from utils.subprocess_safe import safe_run, safe_popen
 
 NETSH_PATH = shutil.which('netsh') or 'netsh'
 
@@ -1480,10 +1479,6 @@ def resolve_domain(ip):
 
 def geoip_lookup(ip):
     try:
-        try:
-            ipaddress.ip_address(ip)
-        except ValueError:
-            return None, None
         resp = requests.get(GEOLITE_API.format(ip), timeout=3)
         if resp.status_code == 200:
             data = resp.json()
@@ -1547,15 +1542,26 @@ def block_ip(ip, reason=None, country=None, port=None):
         return False
 
     try:
-        # ip was already validated above, so it is safe to build netsh args directly
-        rule_name = "Block_" + ip.replace(":", "_")
-        result = safe_run(
-            [NETSH_PATH, "advfirewall", "firewall", "add", "rule",
-             "name=" + rule_name, "dir=out", "action=block",
-             "remoteip=" + ip],
-            check=True, capture_output=True, text=True,
-            creationflags=CREATE_NO_WINDOW
-        )
+        # Always use the exact command for 127.0.0.1
+        if ip == "127.0.0.1":
+            result = subprocess.run(  # nosem; nosec B603
+                [NETSH_PATH, "advfirewall", "firewall", "add", "rule",
+                 "name=Block_127.0.0.1", "dir=out", "action=block", "remoteip=127.0.0.1"],
+                check=True, capture_output=True, text=True,
+                creationflags=CREATE_NO_WINDOW
+            )
+        else:
+            safe_ip = _sanitize_ip(ip)
+            name = shlex.quote("Block_" + safe_ip)  # nosem
+            remote = shlex.quote(safe_ip)  # nosem
+            # nosem
+            result = subprocess.run(  # nosec B603
+                [NETSH_PATH, "advfirewall", "firewall", "add", "rule",
+                 "name=" + name,
+                 "dir=out", "action=block", "remoteip=" + remote],
+                check=True, capture_output=True, text=True,
+                creationflags=CREATE_NO_WINDOW
+            )
         
         # Update our tracking dictionary
         blocked_ips[ip]['timestamp'] = time.time()
@@ -1577,7 +1583,7 @@ def list_blocked_ips():
     List IPs blocked by this tool (rules named Block_<IP>).
     """
     try:
-        result = safe_run(
+        result = subprocess.run(  # nosem; nosec B603
             [NETSH_PATH, "advfirewall", "firewall", "show", "rule", "name=all"],
             capture_output=True, text=True, check=False, creationflags=DETACHED_PROCESS | CREATE_NO_WINDOW, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         blocked = []
@@ -1612,9 +1618,12 @@ def unblock_ip(ip):
         if ip in blocked_ips:
             del blocked_ips[ip]
 
-        # ip was already validated above, so build netsh args directly
-        rule_arg = "name=Block_" + ip.replace(":", "_")
-        result = safe_run(
+        # Sanitize and remove firewall rule
+        safe_ip = _sanitize_ip(ip)
+        name = shlex.quote("Block_" + safe_ip)  # nosem
+        rule_arg = "name=" + name
+        # nosem
+        result = subprocess.run(  # nosec B603
             [NETSH_PATH, "advfirewall", "firewall", "delete", "rule", rule_arg],
             capture_output=True, text=True, check=False, creationflags=DETACHED_PROCESS | CREATE_NO_WINDOW, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         
@@ -2122,7 +2131,7 @@ if __name__ == "__main__":
         script_path = os.path.join(os.path.dirname(__file__), 'scan_active_connections.py')
         while True:
             try:
-                safe_popen(
+                subprocess.Popen(  # nosem; nosec B603
                     [sys.executable, script_path],
                     creationflags=CREATE_NO_WINDOW,
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

@@ -9,8 +9,9 @@ IsolationBytesLogin.exe is fully self-contained — no external files needed.
 
 Usage:
     python buildconfig.py              # build everything (cloud first, then launcher)
-    python buildconfig.py --cloud      # only cloud_server.exe
-    python buildconfig.py --launcher   # only IsolationBytesLogin.exe
+    python buildconfig.py --cloud       # only cloud_server.exe
+    python buildconfig.py --launcher    # only IsolationBytesLogin.exe
+    python buildconfig.py --admin-hash  # only make_admin_hash.exe
     python buildconfig.py --clean      # clean dist/ then build everything
 
 Everything is defined here: URLs, ports, paths, embedded files.
@@ -20,21 +21,13 @@ import os
 import sys
 import shutil
 import subprocess
-import time
 from pathlib import Path
-
-from utils.subprocess_safe import safe_popen, safe_run
 
 # ============================================================
 # SHARED CONFIGURATION — used by both EXEs
 # ============================================================
 PROJECT_ROOT = Path(__file__).resolve().parent
 DIST_DIR = PROJECT_ROOT / 'dist'
-# PyInstaller intermediate files must not live under OneDrive: sync/placeholder
-# handling can make PYZ-00.pyz vanish between writing and packaging.
-BUILD_WORK_DIR = Path(os.environ.get(
-    'LOCALAPPDATA', str(Path.home() / 'AppData' / 'Local')
-)) / 'IsolationBytes' / 'pyinstaller'
 
 # URLs (no port — Caddy/Cloudflare handle HTTPS on 443)
 PUBLIC_URL = "https://isolation-bytes.com"
@@ -107,13 +100,7 @@ HIDDEN_IMPORTS = [
 ]
 
 EXCLUDED_IMPORTS = [
-    "tensorflow", "torch", "torch.*", "torchvision", "torchaudio",
-    "transformers", "transformers.*", "accelerate", "accelerate.*",
-    "sentence_transformers", "sentence_transformers.*", "safetensors", "safetensors.*",
-    # This project uses cryptography, not the legacy Crypto/Cryptodome namespaces.
-    # Excluding them prevents a stray/broken Crypto installation from triggering
-    # pyinstaller-hooks-contrib hook-Crypto.py during Analysis.
-    "Crypto", "Crypto.*", "Cryptodome", "Cryptodome.*",
+    "tensorflow", "torch", "torchvision",
     "matplotlib", "IPython", "ipykernel", "notebook", "pytest",
 ]
 
@@ -159,14 +146,10 @@ def build_cloud_server():
     spec_path.write_text(spec_content, encoding="utf-8")
     print(f"  Generated spec: {spec_path}")
 
-    # Run PyInstaller with intermediate files in a local (non-OneDrive) path.
-    BUILD_WORK_DIR.mkdir(parents=True, exist_ok=True)
-    result = safe_run(
-        [sys.executable, "-m", "PyInstaller", str(spec_path),
-         "--noconfirm", "--distpath", str(DIST_DIR),
-         "--workpath", str(BUILD_WORK_DIR)],
-        cwd=str(PROJECT_ROOT),
-    )
+    # Run PyInstaller
+    cmd = [sys.executable, "-m", "PyInstaller", str(spec_path),
+           "--noconfirm", "--distpath", str(DIST_DIR)]
+    result = subprocess.run(cmd, cwd=str(PROJECT_ROOT))
     if result.returncode != 0:
         print("FAILED: cloud_server.exe build")
         return False
@@ -201,7 +184,7 @@ a = Analysis(
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
-    hookspath=[r'{project}\\pyinstaller_hooks'],
+    hookspath=[],
     hooksconfig={{}},
     runtime_hooks=[],
     excludes=excludes,
@@ -231,8 +214,7 @@ def embed_resources():
     if not embed_script.exists():
         print("  WARNING: tools/embed_resources.py not found — skipping")
         return True
-    result = safe_run([sys.executable, str(embed_script)], cwd=str(PROJECT_ROOT),
-)
+    result = subprocess.run([sys.executable, str(embed_script)], cwd=str(PROJECT_ROOT))
     if result.returncode != 0:
         print("  FAILED: embed_resources.py")
         return False
@@ -266,7 +248,7 @@ def generate_csproj():
     <AssemblyTitle>Isolation Bytes Login</AssemblyTitle>
     <AssemblyProduct>Isolation Bytes</AssemblyProduct>
     <AssemblyCompany>soluzka</AssemblyCompany>
-    <Version>1.8.950.0</Version>
+    <Version>1.8.947.0</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>IsolationBytesLogin</AssemblyName>
   </PropertyGroup>
@@ -309,14 +291,12 @@ def build_launcher():
     # Find dotnet
     dotnet = str(DOTNET_EXE) if DOTNET_EXE.exists() else "dotnet"
 
-    result = safe_run(
-        [dotnet, "publish", str(csproj_path),
-         "-c", "Release", "-r", "win-x64",
-         "--self-contained", "true",
-         "-p:PublishSingleFile=true",
-         "-p:IncludeNativeLibrariesForSelfExtract=true"],
-        cwd=str(PROJECT_ROOT),
-    )
+    cmd = [dotnet, "publish", str(csproj_path),
+           "-c", "Release", "-r", "win-x64",
+           "--self-contained", "true",
+           "-p:PublishSingleFile=true",
+           "-p:IncludeNativeLibrariesForSelfExtract=true"]
+    result = subprocess.run(cmd, cwd=str(PROJECT_ROOT))
     if result.returncode != 0:
         print("FAILED: IsolationBytesLogin.exe build")
         return False
@@ -346,6 +326,46 @@ def build_launcher():
     size = (DIST_DIR / "IsolationBytesLogin.exe").stat().st_size / 1048576
     print(f"  OK: IsolationBytesLogin.exe ({size:.1f} MB)")
     print(f"  OK: AntivirusServerLogin.exe ({size:.1f} MB) [backward compat]")
+    return True
+
+
+# ============================================================
+# BUILD: make_admin_hash.exe (PyInstaller)
+# ============================================================
+def build_admin_hash_exe():
+    print("\n[3/3] Building make_admin_hash.exe (PyInstaller)...")
+    script = PROJECT_ROOT / "tools" / "make_admin_hash.py"
+    if not script.exists():
+        print(f"ERROR: {script} not found")
+        return False
+
+    try:
+        import PyInstaller  # noqa: F401
+    except ImportError:
+        print("ERROR: PyInstaller is not installed. Run: python -m pip install pyinstaller")
+        return False
+
+    work_dir = PROJECT_ROOT / "build" / "make_admin_hash"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        sys.executable, "-m", "PyInstaller",
+        "--name=make_admin_hash",
+        "--onefile",
+        "--console",
+        "--noconfirm",
+        "--hidden-import=bcrypt",
+        "--distpath", str(DIST_DIR),
+        "--workpath", str(work_dir),
+        "--specpath", str(work_dir),
+        str(script),
+    ]
+    result = subprocess.run(cmd, cwd=str(PROJECT_ROOT))
+    exe = DIST_DIR / "make_admin_hash.exe"
+    if result.returncode != 0 or not exe.exists():
+        print("FAILED: make_admin_hash.exe build")
+        return False
+    size = exe.stat().st_size / 1048576
+    print(f"  OK: make_admin_hash.exe ({size:.1f} MB)")
     return True
 
 
@@ -397,200 +417,6 @@ def clean():
 
 
 # ============================================================
-# START THE WEBSITE SERVER + REGISTER EVERY STARTUP MECHANISM
-# ============================================================
-SERVER_URLS = ('http://127.0.0.1:8000/', 'https://127.0.0.1:8443/')
-STARTUP_TASK_NAME = 'IsolationBytesCloudServerStartup'
-STARTUP_RUN_VALUE = 'IsolationBytesCloudServer'
-
-
-def _install_cloudflared():
-    """Keep a user-local cloudflared so boot startup can find it."""
-    src = PROJECT_ROOT / 'cloud' / 'cloudflared.exe'
-    if not src.is_file():
-        return
-    base = os.environ.get('LOCALAPPDATA') or os.path.join(
-        os.path.expanduser('~'), 'AppData', 'Local')
-    dest_dir = Path(base) / 'IsolationBytes' / 'cloudflared'
-    dest = dest_dir / 'cloudflared.exe'
-    try:
-        if dest.is_file() and dest.stat().st_size == src.stat().st_size:
-            return
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dest)
-        print(f'  Cloudflared available at: {dest}')
-    except Exception as exc:
-        print(f'  WARNING: Could not install cloudflared: {exc}')
-
-
-def _server_commands():
-    """Return every way to start the website server, best first."""
-    commands = []
-    exe = DIST_DIR / 'cloud_server.exe'
-    if exe.is_file():
-        commands.append([str(exe)])
-    script = PROJECT_ROOT / 'cloud' / 'cloud_server.py'
-    if script.is_file():
-        # Run as a module so the package-relative imports resolve; running the
-        # file path directly puts cloud/ on sys.path and breaks "import cloud".
-        commands.append([sys.executable, '-m', 'cloud.cloud_server'])
-    return commands
-
-
-def _server_command():
-    """Return the preferred command that starts the website server."""
-    commands = _server_commands()
-    return commands[0] if commands else None
-
-
-def _server_is_up():
-    """True when either the proxy port or direct port already answers."""
-    import socket
-    for port in (8000, 8443):
-        try:
-            with socket.create_connection(('127.0.0.1', port), timeout=1):
-                return True
-        except OSError:
-            continue
-    return False
-
-
-def start_cloud_server(wait_seconds=45):
-    """Launch the built website server in the background.
-
-    If the built executable exits immediately (for example it predates the
-    entrypoint fix), try the source server so the website still comes up.
-    """
-    _install_cloudflared()
-    commands = _server_commands()
-    if not commands:
-        print('  WARNING: No cloud server executable or script found — not started.')
-        return False
-    if _server_is_up():
-        print('  Website server is already running on port 8000/8443.')
-        return True
-
-    for cmd in commands:
-        print(f"  Starting website server: {subprocess.list2cmdline(cmd)}")
-        kwargs = {
-            'cwd': str(PROJECT_ROOT),
-            'stdout': subprocess.DEVNULL,
-            'stderr': subprocess.DEVNULL,
-        }
-        if os.name == 'nt':
-            # Detached so the server survives the build shell closing.
-            kwargs['creationflags'] = 0x00000008 | 0x08000000
-        try:
-            proc = safe_popen(cmd, **kwargs)
-        except Exception as exc:
-            print(f'  WARNING: Could not start website server: {exc}')
-            continue
-
-        deadline = time.time() + max(1, int(wait_seconds))
-        while time.time() < deadline:
-            if _server_is_up():
-                print(f'  Website server ready (PID {proc.pid}).')
-                print('  Open: http://127.0.0.1:8000/  (or https://127.0.0.1:8443/)')
-                return True
-            if proc.poll() is not None:
-                print(f'  WARNING: Website server exited during startup (code {proc.returncode}).')
-                break
-            time.sleep(1)
-        if _server_is_up():
-            return True
-        print(f'  WARNING: Website server started (PID {proc.pid}) but did not answer; trying the next launcher.')
-    return False
-
-
-def _startup_folder():
-    return os.path.join(
-        os.environ.get('APPDATA', ''),
-        r'Microsoft\Windows\Start Menu\Programs\Startup',
-    )
-
-
-def install_server_startup():
-    """Register the website server in every Windows startup mechanism.
-
-    Covers Task Scheduler, HKCU Run, the Startup folder, and HKLM Run (when
-    the build is elevated). Each mechanism is independent, so a failure in
-    one still leaves the server auto-starting from the others.
-    """
-    _install_cloudflared()
-    cmd = _server_command()
-    if not cmd:
-        print('  WARNING: No server command to register at startup.')
-        return
-    if os.name != 'nt':
-        print('  Startup registration is Windows-only; skipped.')
-        return
-
-    command_line = subprocess.list2cmdline(cmd)
-    results = []
-
-    def run_quiet(args):
-        try:
-            return safe_run(args, capture_output=True, text=True, timeout=30)
-        except Exception as exc:
-            print(f'    {exc}')
-            return None
-
-    # 1) Scheduled Task at logon, highest privileges first, then plain logon.
-    run_quiet(['schtasks', '/delete', '/tn', STARTUP_TASK_NAME, '/f'])
-    task_args = ['schtasks', '/create', '/tn', STARTUP_TASK_NAME,
-                 '/tr', command_line, '/sc', 'ONLOGON', '/rl', 'HIGHEST', '/f']
-    if len(command_line) > 260:
-        wrapper_dir = os.path.join(os.environ.get('ProgramData', r'C:\ProgramData'), 'IsolationBytes')
-        os.makedirs(wrapper_dir, exist_ok=True)
-        wrapper = os.path.join(wrapper_dir, 'cloud_server_start.bat')
-        with open(wrapper, 'w', encoding='utf-8') as fh:
-            fh.write(f'@echo off\r\n{command_line}\r\n')
-        task_args = ['schtasks', '/create', '/tn', STARTUP_TASK_NAME,
-                     '/tr', wrapper, '/sc', 'ONLOGON', '/rl', 'HIGHEST', '/f']
-    task = run_quiet(task_args)
-    if task is None or task.returncode != 0:
-        task = run_quiet(['schtasks', '/create', '/tn', STARTUP_TASK_NAME,
-                          '/tr', task_args[task_args.index('/tr') + 1],
-                          '/sc', 'ONLOGON', '/f'])
-    results.append(('Task Scheduler', task is not None and task.returncode == 0))
-
-    # 2) Per-user registry Run key.
-    hkcu = run_quiet(['reg', 'add', r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run',
-                      '/v', STARTUP_RUN_VALUE, '/t', 'REG_SZ', '/d', command_line, '/f'])
-    results.append(('HKCU Run key', hkcu is not None and hkcu.returncode == 0))
-
-    # 3) Startup folders (hidden VBS launcher; no console window).
-    escaped = command_line.replace('"', '""')
-    startup_dirs = [_startup_folder()]
-    all_users_startup = os.path.join(
-        os.environ.get('ProgramData', r'C:\ProgramData'),
-        r'Microsoft\Windows\Start Menu\Programs\StartUp',
-    )
-    startup_dirs.append(all_users_startup)
-    folder_ok = False
-    for startup_dir in startup_dirs:
-        try:
-            os.makedirs(startup_dir, exist_ok=True)
-            vbs_path = os.path.join(startup_dir, 'IsolationBytesCloudServer.vbs')
-            with open(vbs_path, 'w', encoding='utf-8') as fh:
-                fh.write('Set sh = CreateObject("WScript.Shell")\r\n')
-                fh.write(f'sh.Run "{escaped}", 0, False\r\n')
-            folder_ok = True
-        except Exception as exc:
-            print(f'    Startup folder registration skipped ({startup_dir}): {exc}')
-    results.append(('Startup folder', folder_ok))
-
-    # 4) Machine-wide Run key (succeeds only when the build is elevated).
-    hklm = run_quiet(['reg', 'add', r'HKLM\Software\Microsoft\Windows\CurrentVersion\Run',
-                      '/v', STARTUP_RUN_VALUE, '/t', 'REG_SZ', '/d', command_line, '/f'])
-    results.append(('HKLM Run key', hklm is not None and hklm.returncode == 0))
-
-    print('  Startup registration:')
-    for name, ok in results:
-        print(f'    {name + ":":<20s} {"OK" if ok else "skipped/failed (non-fatal)"}')
-
-
-# ============================================================
 # Main
 # ============================================================
 def main():
@@ -598,12 +424,15 @@ def main():
     do_clean = "--clean" in args
 
     # If specific flags given, only build those
-    if "--cloud" in args or "--launcher" in args:
+    explicit = args & {"--cloud", "--launcher", "--admin-hash"}
+    if explicit:
         build_cloud = "--cloud" in args
         build_launcher_flag = "--launcher" in args
+        build_admin_hash = "--admin-hash" in args
     else:
         build_cloud = True
         build_launcher_flag = True
+        build_admin_hash = True
 
     print(f"\n{'='*60}")
     print(f"  BUILD CONFIGURATION")
@@ -613,6 +442,7 @@ def main():
     print(f"  PUBLIC_URL:    {PUBLIC_URL}")
     print(f"  Build cloud:   {build_cloud}")
     print(f"  Build launcher: {build_launcher_flag}")
+    print(f"  Build admin hash: {build_admin_hash}")
     print(f"  Order:         cloud_server.exe first, then launcher embeds it")
 
     if do_clean:
@@ -625,17 +455,8 @@ def main():
         ok = build_cloud_server() and ok
     if build_launcher_flag:
         ok = build_launcher() and ok  # No longer requires cloud_server.exe
-
-    # build_config.py invokes this script while building; it owns the final
-    # launch so the server is not started from a stale build mid-pipeline.
-    nested = os.environ.get('ISOLATION_BYTES_BUILD_NESTED') == '1'
-    if ok and not nested and '--no-start' not in args:
-        print(f"\n{'='*60}")
-        print('  STARTING WEBSITE SERVER')
-        print(f"{'='*60}")
-        start_cloud_server()
-    if ok and not nested and '--no-startup' not in args:
-        install_server_startup()
+    if build_admin_hash:
+        ok = build_admin_hash_exe() and ok
 
     print(f"\n{'='*60}")
     if ok:

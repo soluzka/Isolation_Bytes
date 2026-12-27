@@ -348,6 +348,7 @@
             <button class="tablinks active" id="scanTab">Scan</button>
             <button class="tablinks" id="monitoredFoldersTab">Monitored Folders</button>
             <button class="tablinks" id="networkMonitorTab">Network Monitoring</button>
+            <button class="tablinks" id="quarantineTab">Quarantine</button>
             <button class="tablinks" id="mainDashboardTab">Main Dashboard</button>
             <button class="tablinks" id="threatHandlingTab">Threat Handling</button>
         </div>
@@ -409,7 +410,22 @@
             <p style="color:#888;font-size:0.9em;margin-top:0.5em;">The folder will be added to all connected agents and scanned in their next scan cycle.</p>
         </div>
         
-
+        <div id="Quarantine" class="tabcontent">
+            <h2>Quarantine Management</h2>
+            <p>View and manage files that have been quarantined due to YARA rule matches.</p>
+            
+            <div class="card">
+                <a href="/quarantine" class="dashboard-button blue">Open Quarantine Manager</a>
+                <p>Manage files that have been quarantined due to detection by YARA rules.</p>
+                <p>From the quarantine manager, you can:</p>
+                <ul>
+                    <li>View details about each quarantined file</li>
+                    <li>Restore files to their original location (use with caution)</li>
+                    <li>Permanently delete quarantined files</li>
+                </ul>
+            </div>
+        </div>
+        
         <div id="MainDashboard" class="tabcontent">
             <h2>Main Antivirus Dashboard</h2>
             <p>Access the main antivirus features directly from this integrated dashboard:</p>
@@ -476,6 +492,7 @@
             <div class="card">
                 <h3>Security Reports</h3>
                 <div class="button-group">
+                    <a href="/quarantine" target="_blank" class="dashboard-button orange">Quarantine Manager</a>
                     <a href="/antivirus_log" target="_blank" class="dashboard-button orange">View Security Logs</a>
                     <a href="/c2_detector_report" target="_blank" class="dashboard-button orange">Network Threat Report</a>
                 </div>
@@ -629,14 +646,14 @@
                 // Display network monitor status
                 if (networkStatusElement) {
                     const status = networkData.monitoring_status.enabled ? 'ENABLED' : 'DISABLED';
-                    networkStatusElement.innerHTML = `<strong>Network Monitor Status:</strong> <span class="${status === 'ENABLED' ? 'enabled' : 'disabled'}">${escapeHtml(status)}</span>`;
-                    networkStatusElement.innerHTML += `<br><strong>Last Scan:</strong> ${escapeHtml(networkData.monitoring_status.last_scan)}`;
-                    networkStatusElement.innerHTML += `<br><strong>Total Monitored Directories:</strong> ${escapeHtml(networkData.monitoring_status.total_directories)}`;
+                    networkStatusElement.innerHTML = `<strong>Network Monitor Status:</strong> <span class="${status === 'ENABLED' ? 'enabled' : 'disabled'}">${status}</span>`;
+                    networkStatusElement.innerHTML += `<br><strong>Last Scan:</strong> ${networkData.monitoring_status.last_scan}`;
+                    networkStatusElement.innerHTML += `<br><strong>Total Monitored Directories:</strong> ${networkData.monitoring_status.total_directories}`;
                     if (networkData.error) {
-                        networkStatusElement.innerHTML += `<br><span class="disabled">Network monitor data unavailable: ${escapeHtml(networkData.error)}</span>`;
+                        networkStatusElement.innerHTML += `<br><span class="disabled">Network monitor data unavailable: ${networkData.error}</span>`;
                     }
                     if (folderData.error) {
-                        networkStatusElement.innerHTML += `<br><span class="disabled">Folder watcher data unavailable: ${escapeHtml(folderData.error)}</span>`;
+                        networkStatusElement.innerHTML += `<br><span class="disabled">Folder watcher data unavailable: ${folderData.error}</span>`;
                     }
                 }
                 
@@ -658,9 +675,9 @@
                     const statsDiv = document.createElement('div');
                     statsDiv.className = 'directories-stats';
                     statsDiv.innerHTML = `
-                        <p><strong>Network Monitor:</strong> ${escapeHtml(networkData.monitored_directories.length)} directories</p>
-                        <p><strong>Folder Watcher:</strong> ${escapeHtml(folderData.monitored_paths.length)} directories</p>
-                        <p><strong>Combined Total:</strong> ${escapeHtml(allDirectories.size)} unique directories</p>
+                        <p><strong>Network Monitor:</strong> ${networkData.monitored_directories.length} directories</p>
+                        <p><strong>Folder Watcher:</strong> ${folderData.monitored_paths.length} directories</p>
+                        <p><strong>Combined Total:</strong> ${allDirectories.size} unique directories</p>
                     `;
                     allPathsSection.appendChild(statsDiv);
                     
@@ -725,17 +742,17 @@
                             if (networkDirInfo) {
                                 const statusClass = networkDirInfo.exists && networkDirInfo.accessible ? 'directory-active' : 'directory-inactive';
                                 const statusIcon = networkDirInfo.exists && networkDirInfo.accessible ? '✓' : '⚠️';
-
-                                li.innerHTML = `<span class="${statusClass}">${statusIcon}</span> ${escapeHtml(dir)}`;
-
+                                
+                                li.innerHTML = `<span class="${statusClass}">${statusIcon}</span> ${dir}`;
+                                
                                 // Add file and risk info if available
                                 if (networkDirInfo.exists && networkDirInfo.accessible) {
                                     const infoDiv = document.createElement('div');
                                     infoDiv.className = 'directory-details';
                                     infoDiv.innerHTML = `
-                                        <span class="file-count">Files: ${escapeHtml(networkDirInfo.file_count || 0)}</span>
-                                        ${networkDirInfo.subdirectory_count ? `<span class="subdir-count">Subdirectories: ${escapeHtml(networkDirInfo.subdirectory_count)}</span>` : ''}
-                                        ${networkDirInfo.high_risk_files > 0 ? `<span class="high-risk-files">High-risk files: ${escapeHtml(networkDirInfo.high_risk_files)}</span>` : ''}
+                                        <span class="file-count">Files: ${networkDirInfo.file_count || 0}</span>
+                                        ${networkDirInfo.subdirectory_count ? `<span class="subdir-count">Subdirectories: ${networkDirInfo.subdirectory_count}</span>` : ''}
+                                        ${networkDirInfo.high_risk_files > 0 ? `<span class="high-risk-files">High-risk files: ${networkDirInfo.high_risk_files}</span>` : ''}
                                     `;
                                     li.appendChild(infoDiv);
                                 }
@@ -761,7 +778,7 @@
                     loadingIndicator.style.display = 'none';
                 }
                 if (foldersList) {
-                    foldersList.innerHTML = `<li>Error: ${escapeHtml(error.message)}</li>`;
+                    foldersList.innerHTML = `<li>Error: ${error.message}</li>`;
                 }
             });
         }
@@ -787,7 +804,10 @@
                 fetchTrafficStats();
             });
             
-
+            document.getElementById('quarantineTab').addEventListener('click', function() {
+                openTab(this, 'Quarantine');
+            });
+            
             document.getElementById('mainDashboardTab').addEventListener('click', function() {
                 openTab(this, 'MainDashboard');
             });
@@ -819,8 +839,8 @@
             statusDiv.className = 'monitoring-status';
             statusDiv.innerHTML = `
                 <p><strong>Status:</strong> <span class="${status.enabled ? 'enabled' : 'disabled'}">${status.enabled ? 'ENABLED' : 'DISABLED'}</span></p>
-                <p><strong>Last Scan:</strong> ${escapeHtml(status.last_scan)}</p>
-                <p><strong>Total Monitored:</strong> ${escapeHtml(status.total_directories)} directories</p>
+                <p><strong>Last Scan:</strong> ${status.last_scan}</p>
+                <p><strong>Total Monitored:</strong> ${status.total_directories} directories</p>
             `;
             directoriesContainer.appendChild(statusDiv);
 
@@ -841,14 +861,14 @@
                     const li = document.createElement('li');
                     const statusClass = dir.exists && dir.accessible ? 'directory-active' : 'directory-inactive';
                     const statusIcon = dir.exists && dir.accessible ? '✓' : '⚠️';
-
-                    li.innerHTML = `<span class="${statusClass}">${statusIcon}</span> ${escapeHtml(dir.path)}`;
-
+                    
+                    li.innerHTML = `<span class="${statusClass}">${statusIcon}</span> ${dir.path}`;
+                    
                     // Add file count if available
                     if (dir.file_count !== undefined) {
-                        li.innerHTML += ` <span class="file-count">(${escapeHtml(dir.file_count)} files)</span>`;
+                        li.innerHTML += ` <span class="file-count">(${dir.file_count} files)</span>`;
                     }
-
+                    
                     list.appendChild(li);
                 });
                 
@@ -879,22 +899,22 @@
             if (!trafficContainer) return;
 
             if (trafficData.error) {
-                trafficContainer.innerHTML = `<p class="alert alert-warning">Traffic statistics unavailable: ${escapeHtml(trafficData.error)}</p>`;
+                trafficContainer.innerHTML = `<p class="alert alert-warning">Traffic statistics unavailable: ${trafficData.error}</p>`;
                 return;
             }
 
             let html = `
-                <p><strong>Total Connections:</strong> ${escapeHtml(trafficData.total_connections)}</p>
-                <p><strong>Active Remote IPs:</strong> ${escapeHtml(trafficData.active_ips.length)}</p>
-                <p><strong>Inbound:</strong> ${escapeHtml(formatBytesForDisplay(trafficData.inbound))}</p>
-                <p><strong>Outbound:</strong> ${escapeHtml(formatBytesForDisplay(trafficData.outbound))}</p>
+                <p><strong>Total Connections:</strong> ${trafficData.total_connections}</p>
+                <p><strong>Active Remote IPs:</strong> ${trafficData.active_ips.length}</p>
+                <p><strong>Inbound:</strong> ${formatBytesForDisplay(trafficData.inbound)}</p>
+                <p><strong>Outbound:</strong> ${formatBytesForDisplay(trafficData.outbound)}</p>
             `;
 
             const protocolEntries = Object.entries(trafficData.protocols);
             if (protocolEntries.length > 0) {
                 html += '<p><strong>Protocols:</strong></p><ul class="directories-list">';
                 protocolEntries.forEach(([protocol, count]) => {
-                    html += `<li>${escapeHtml(protocol)}: ${escapeHtml(count)}</li>`;
+                    html += `<li>${protocol}: ${count}</li>`;
                 });
                 html += '</ul>';
             }
@@ -902,7 +922,7 @@
             if (c2Data.suspicious_connections && c2Data.suspicious_connections.length > 0) {
                 html += '<p><strong>Suspicious Connections:</strong></p><ul class="directories-list">';
                 c2Data.suspicious_connections.forEach(conn => {
-                    html += `<li><span class="directory-inactive">⚠️</span> ${escapeHtml(conn.process)}: ${escapeHtml(conn.remote_ip)}:${escapeHtml(conn.remote_port)} - ${escapeHtml(conn.reason)}</li>`;
+                    html += `<li><span class="directory-inactive">⚠️</span> ${conn.process}: ${conn.remote_ip}:${conn.remote_port} - ${conn.reason}</li>`;
                 });
                 html += '</ul>';
             }
@@ -922,11 +942,6 @@
         });
 
         function fetchAgentScanResults() {
-            // Use the shared renderer so this page and the main dashboard show
-            // identical findings, counters and scanning state.
-            if (window.NetworkDataUtils && typeof NetworkDataUtils.refreshUnifiedAgentScanResults === 'function') {
-                return NetworkDataUtils.refreshUnifiedAgentScanResults();
-            }
             fetch('/api/agent-scan-results', {credentials: 'same-origin'})
                 .then(r => r.json())
                 .then(data => {
@@ -951,9 +966,8 @@
             }
             let html = '';
             for (const ag of agents) {
-                const findings = Array.isArray(ag.findings) ? ag.findings : [];
-                const scanDirs = Array.isArray(ag.scan_dirs) ? ag.scan_dirs : [];
-                const scanning = Boolean(ag.scanning);
+                const findings = ag.findings || [];
+                const scanDirs = ag.scan_dirs || [];
                 const sevColor = {critical: '#dc3545', high: '#fd7e14', medium: '#ffc107', low: '#28a745'};
                 let findingsHtml = '';
                 if (findings.length) {
@@ -961,12 +975,12 @@
                     for (const f of findings) {
                         const sev = (f.severity || 'low').toLowerCase();
                         const color = sevColor[sev] || '#6c757d';
-                        const qIcon = f.quarantined ? '✓ Yes' : (f.blocked ? 'Blocked' : (f.quarantine_error ? '✗ Failed' : '—'));
-                        findingsHtml += '<tr><td style="word-break:break-all;">' + escapeHtml(f.path || '') + '</td><td>' + escapeHtml(f.rule || '') + '</td><td style="color:' + color + ';font-weight:bold;">' + escapeHtml(sev) + '</td><td>' + escapeHtml(f.threat_type || '') + '</td><td>' + escapeHtml(qIcon) + '</td></tr>';
+                        const qIcon = f.quarantined ? '✓ Yes' : (f.quarantine_error ? '✗ Failed' : '—');
+                        findingsHtml += '<tr><td style="word-break:break-all;">' + escapeHtml(f.path || '') + '</td><td>' + escapeHtml(f.rule || '') + '</td><td style="color:' + color + ';font-weight:bold;">' + sev + '</td><td>' + escapeHtml(f.threat_type || '') + '</td><td>' + qIcon + '</td></tr>';
                     }
                     findingsHtml += '</tbody></table>';
                 } else {
-                    findingsHtml = '<p style="margin-top:8px;color:#28a745;">' + (scanning ? 'No threats found so far. Scan is still running.' : 'No threats found on last scan.') + '</p>';
+                    findingsHtml = '<p style="margin-top:8px;color:#28a745;">No threats found on last scan.</p>';
                 }
                 let dirsHtml = '';
                 if (scanDirs.length) {
@@ -976,7 +990,7 @@
                     }
                     dirsHtml += '</ul></details>';
                 }
-                html += '<div style="border:1px solid #dee2e6;border-radius:6px;padding:12px;margin-bottom:12px;"><h4 style="margin:0 0 6px 0;">' + escapeHtml(ag.hostname || ag.device_id) + '</h4><p style="margin:2px 0;font-size:13px;">Files scanned: <strong>' + (ag.files_scanned || 0) + '</strong> &middot; Findings: <strong style="color:' + (ag.finding_count ? '#dc3545' : '#28a745') + ';">' + (ag.finding_count || 0) + '</strong> &middot; Quarantined: <strong>' + (ag.quarantined_count || 0) + '</strong> &middot; Last scan: ' + escapeHtml(ag.last_scan || 'N/A') + (scanning ? ' &middot; <strong style="color:#b36200;">Scanning...</strong>' : '') + '</p>' + dirsHtml + findingsHtml + '</div>';
+                html += '<div style="border:1px solid #dee2e6;border-radius:6px;padding:12px;margin-bottom:12px;"><h4 style="margin:0 0 6px 0;">' + escapeHtml(ag.hostname || ag.device_id) + '</h4><p style="margin:2px 0;font-size:13px;">Files scanned: <strong>' + (ag.files_scanned || 0) + '</strong> &middot; Findings: <strong style="color:' + (ag.finding_count ? '#dc3545' : '#28a745') + ';">' + (ag.finding_count || 0) + '</strong> &middot; Quarantined: <strong>' + (ag.quarantined_count || 0) + '</strong> &middot; Last scan: ' + escapeHtml(ag.last_scan || 'N/A') + '</p>' + dirsHtml + findingsHtml + '</div>';
             }
             el.innerHTML = html;
         }
@@ -1043,7 +1057,7 @@
             })
             .catch(error => {
                 console.error('Error adding folder:', error);
-                resultDiv.innerHTML = `<div class="alert error">Error: ${escapeHtml(error.message || error)}</div>`;
+                resultDiv.innerHTML = `<div class="alert error">Error: ${error.message || error}</div>`;
             });
         });
 
@@ -1075,127 +1089,66 @@
             });
         });
 
-        const scanAllBtn = document.getElementById('scanAllBtn');
-        const SCAN_BUTTON_IDLE_LABEL = 'Run Full System Scan (Agent PC)';
-        let scanStatusTimer = null;
-        let scanStatusBusy = false;
-        let scanStatusStartedAt = 0;
-        const SCAN_STATUS_GRACE_MS = 10000;
+        let scanAllInterval = null;
 
-        function setScanButtonIdle(btn) {
-            btn.disabled = false;
-            btn.textContent = SCAN_BUTTON_IDLE_LABEL;
-            const loading = document.getElementById('loadingIndicator');
-            if (loading) loading.style.display = 'none';
-        }
+        document.getElementById("scanAllBtn").addEventListener("click", function() {
+            const btn = this;
+            const status = document.getElementById('scanTriggerStatus');
 
-        function stopScanStatusPolling() {
-            if (scanStatusTimer) {
-                clearInterval(scanStatusTimer);
-                scanStatusTimer = null;
+            // If already scanning, stop polling and reset
+            if (scanAllInterval) {
+                clearInterval(scanAllInterval);
+                scanAllInterval = null;
+                btn.textContent = 'Run Full System Scan (Agent PC)';
+                document.getElementById('loadingIndicator').style.display = 'none';
+                if (status) status.innerHTML = '<p>Scan stopped. Results shown below.</p>';
+                return;
             }
-        }
 
-        // The server owns the scan; the dashboard can only observe it. Poll the
-        // authoritative status endpoint until it reports the scan finished, then
-        // re-enable the button instead of leaving it on a fake "Stop" state.
-        function pollScanStatus(btn) {
-            if (scanStatusBusy) return;
-            scanStatusBusy = true;
-            fetch('/api/conditional_startup/status', {
+            btn.disabled = true;
+            btn.textContent = 'Triggering agent scan...';
+            document.getElementById('loadingIndicator').style.display = 'block';
+            if (status) status.innerHTML = '<p>Sending scan command to agent(s)...</p>';
+            fetch('/api/agent-trigger-scan', {
+                method: 'POST',
                 credentials: 'same-origin',
-                cache: 'no-store',
-                headers: {'Accept': 'application/json'}
+                headers: {'Content-Type': 'application/json'},
+                body: '{}'
             })
-            .then(response => response.ok ? response.json() : Promise.reject(new Error('status ' + response.status)))
-            .then(state => {
-                if (!state || state.running) return;
-                // The status is worker/agent-derived; give a freshly started
-                // agent one heartbeat window before believing it has finished.
-                if (Date.now() - scanStatusStartedAt < SCAN_STATUS_GRACE_MS) return;
-                stopScanStatusPolling();
-                setScanButtonIdle(btn);
-                fetchAgentScanResults();
-                const status = document.getElementById('scanTriggerStatus');
-                if (status) status.innerHTML = '<p style="color:#28a745;">Scan complete. Results updated below.</p>';
-            })
-            .catch(() => {
-                // Transient status errors are not scan failures; keep polling.
-            })
-            .finally(() => { scanStatusBusy = false; });
-        }
-
-        function startScanStatusPolling(btn) {
-            stopScanStatusPolling();
-            scanStatusStartedAt = Date.now();
-            scanStatusTimer = setInterval(function() { pollScanStatus(btn); }, 5000);
-            setTimeout(function() { pollScanStatus(btn); }, 2000);
-        }
-
-        if (scanAllBtn) {
-            scanAllBtn.addEventListener('click', function() {
-                const btn = this;
-                const status = document.getElementById('scanTriggerStatus');
-                const results = document.getElementById('results');
-                if (btn.disabled) return;
-
-                btn.disabled = true;
-                btn.textContent = 'Starting scan...';
-                const loading = document.getElementById('loadingIndicator');
-                if (loading) loading.style.display = 'block';
-                if (status) status.innerHTML = '<p>Sending scan command to agent(s)...</p>';
-                if (results) results.innerHTML = '';
-
-                fetch('/api/agent-trigger-scan', {
-                    method: 'POST',
-                    credentials: 'same-origin',
-                    headers: {'Content-Type': 'application/json'},
-                    body: '{}'
-                })
-                .then(async response => {
-                    const text = await response.text();
-                    let data = {};
-                    try { data = text ? JSON.parse(text) : {}; }
-                    catch (e) { throw new Error(`Invalid server response (${response.status})`); }
-                    if (!response.ok) {
-                        throw new Error(data.message || data.error || `Scan request failed (${response.status})`);
-                    }
-                    return data;
-                })
-                .then(data => {
-                    const accepted = data.ok === true || data.success === true ||
-                        data.status === 'started' || data.status === 'accepted' || data.status === 'already_running';
-                    if (!accepted) {
-                        throw new Error(data.message || data.error || 'No agents accepted the scan request.');
-                    }
-                    btn.textContent = 'Scanning...';
-                    if (status) status.innerHTML = '<p style="color:#28a745;">' + escapeHtml(data.message || 'Scan started.') + '</p>';
+            .then(r => r.json())
+            .then(data => {
+                if (data.ok) {
+                    btn.disabled = false;
+                    btn.textContent = 'Stop Scanning';
+                    if (status) status.innerHTML = '<p style="color:#28a745;">' + escapeHtml(data.message) + ' Polling for results every 5 seconds.</p>';
+                    document.getElementById('results').innerHTML = '<div class="alert info">' + escapeHtml(data.message) + ' Polling for results...</div>';
+                    // Immediately fetch results and start continuous polling
                     fetchAgentScanResults();
-                    startScanStatusPolling(btn);
-                })
-                .catch(error => {
-                    const message = (error && error.message) || 'Failed to trigger agent scan.';
-                    setScanButtonIdle(btn);
-                    if (results) results.innerHTML = '<div class="alert">' + escapeHtml(message) + '</div>';
-                    if (status) status.innerHTML = '<p style="color:#dc3545;">' + escapeHtml(message) + '</p>';
-                });
+                    scanAllInterval = setInterval(function() {
+                        fetchAgentScanResults();
+                    }, 5000);
+                } else {
+                    document.getElementById('loadingIndicator').style.display = 'none';
+                    document.getElementById('results').innerHTML = '<div class="alert">' + escapeHtml(data.message || 'No agents connected.') + '</div>';
+                    if (status) status.innerHTML = '<p style="color:#dc3545;">' + escapeHtml(data.message || 'No agents connected.') + '</p>';
+                    btn.disabled = false;
+                    btn.textContent = 'Run Full System Scan (Agent PC)';
+                }
+            })
+            .catch(function() {
+                document.getElementById('loadingIndicator').style.display = 'none';
+                document.getElementById('results').innerHTML = '<div class="alert">Failed to trigger agent scan.</div>';
+                if (status) status.innerHTML = '<p style="color:#dc3545;">Failed to trigger scan.</p>';
+                btn.disabled = false;
+                btn.textContent = 'Run Full System Scan (Agent PC)';
             });
+        });
 
-            // If the page is opened (or reloaded) during a running scan, reflect
-            // that state instead of allowing a second trigger.
-            fetch('/api/conditional_startup/status', {credentials: 'same-origin', cache: 'no-store'})
-                .then(response => response.ok ? response.json() : null)
-                .then(state => {
-                    if (!state || !state.running) return;
-                    scanAllBtn.disabled = true;
-                    scanAllBtn.textContent = 'Scanning...';
-                    const loading = document.getElementById('loadingIndicator');
-                    if (loading) loading.style.display = 'block';
-                    startScanStatusPolling(scanAllBtn);
-                })
-                .catch(() => {});
-        }
-
+        // Auto-fetch agent scan results on page load (no VPS scan)
+        window.addEventListener('load', function() {
+            setTimeout(function() { fetchAgentScanResults(); }, 1000);
+        });
+        
         // Coerce API payloads that may be a single value, an object or JSON text into an array
         function toArray(value) {
             if (Array.isArray(value)) return value;

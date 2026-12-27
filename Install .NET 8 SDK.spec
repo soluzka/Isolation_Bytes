@@ -1,9 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
+import os
 
+_BASE = SPECPATH
 
 a = Analysis(
-    ['C:/Users/bpier/OneDrive/Documents/antivirus-yara-rules-c/antivirus-yara-rules-c/tools/install_dotnet_sdk.py'],
-    pathex=[],
+    [os.path.join(_BASE, 'tools', 'install_dotnet_sdk.py')],
+    pathex=[_BASE],
     binaries=[],
     datas=[],
     hiddenimports=[],

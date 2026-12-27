@@ -1,17 +1,7 @@
 import base64
-import os
 
-# Read the Fernet key from environment or from the fernet_token.txt file.
-key_source = os.environ.get('FERNET_KEY', '')
-if not key_source:
-    token_path = 'fernet_token.txt'
-    if os.path.exists(token_path):
-        with open(token_path, 'rb') as f:
-            key_source = f.read().strip()
-    else:
-        raise SystemExit('Set FERNET_KEY or place the key in fernet_token.txt')
-
-key = key_source if isinstance(key_source, bytes) else key_source.encode()
+# 88-character key from fernet_token.txt
+key = b'Z0FBQUFBQm9CNXViS2EyRHpMYV9oYk1TU1MzS3RwdlkxWG11OS1HY1dyWEF5bTl4OTlTUHpIb3ZqcWJsZDRwTlFBUEMwUWpmNl9zaXZWcnNBcXVVZ2VEcXFGVlhDNDVkTnc9PT09'
 
 try:
     decoded = base64.urlsafe_b64decode(key)

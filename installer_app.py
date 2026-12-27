@@ -8,7 +8,6 @@ import tempfile
 import subprocess
 import zipfile
 import base64
-from utils.subprocess_safe import safe_run, safe_popen, safe_check_call
 
 
 _INSTALLER_ELEVATION_FLAG = '--installer-elevation-attempted'
@@ -51,7 +50,7 @@ def _run_powershell(cmd, description):
     print(f"{description}...")
     try:
         encoded = base64.b64encode(cmd.encode('utf-16le')).decode('ascii')
-        safe_check_call(['powershell.exe', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], shell=False)
+        subprocess.check_call(['powershell.exe', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], shell=False)
         print(f"  OK")
     except Exception as e:
         print(f"  FAILED: {e}")
@@ -67,8 +66,7 @@ def _install_dotnet_sdk():
     dotnet_exe = os.path.join(dotnet_dir, 'dotnet.exe')
     if os.path.exists(dotnet_exe):
         try:
-            result = safe_run([dotnet_exe, '--list-sdks'], capture_output=True, text=True, timeout=30,
-                                    creationflags=0x08000000)
+            result = subprocess.run([dotnet_exe, '--list-sdks'], capture_output=True, text=True, timeout=30)
             if result.stdout.strip():
                 print('.NET SDK already installed globally.')
                 return
@@ -156,8 +154,8 @@ def main():
     if not elevated:
         sys.exit(1)
 
-    msix = _resource('IsolationBytes.msix')
-    cer = _resource('IsolationBytes.cer')
+    msix = _resource('AntivirusServer_Store.msix')
+    cer = _resource('soluzka.cer')
 
     if not os.path.exists(msix):
         print(f"MSIX not found: {msix}")
@@ -168,8 +166,8 @@ def main():
 
     temp_dir = tempfile.mkdtemp(prefix='av_install_')
     try:
-        work_msix = shutil.copy2(msix, os.path.join(temp_dir, 'IsolationBytes.msix'))
-        work_cer = shutil.copy2(cer, os.path.join(temp_dir, 'IsolationBytes.cer'))
+        work_msix = shutil.copy2(msix, os.path.join(temp_dir, 'AntivirusServer_Store.msix'))
+        work_cer = shutil.copy2(cer, os.path.join(temp_dir, 'soluzka.cer'))
 
         _run_powershell(
             "Import-Certificate -FilePath '{}' -CertStoreLocation 'Cert:\\LocalMachine\\Root' | Out-Null; "
@@ -231,7 +229,7 @@ def main():
                 args = [sdk_target]
                 if os.path.exists(sdk_zip_target):
                     args.append(sdk_zip_target)
-                proc = safe_popen(args, creationflags=subprocess.CREATE_NEW_CONSOLE)
+                proc = subprocess.Popen(args, creationflags=subprocess.CREATE_NEW_CONSOLE)
                 proc.wait()
                 print('  .NET SDK installer finished.')
             except Exception as e:
@@ -285,7 +283,7 @@ def main():
                 source = _resource(service_file)
                 if os.path.isfile(source):
                     shutil.copy2(source, os.path.join(standalone_root, service_file))
-            identity_msix = _resource('IsolationBytes_Identity.msix')
+            identity_msix = _resource('AntivirusServer_Identity.msix')
             if os.path.exists(identity_msix):
                 _run_powershell(
                     "Get-AppxPackage -Name 'soluzka.IsolationBytes.External' | Remove-AppxPackage -ErrorAction SilentlyContinue; "
@@ -312,7 +310,7 @@ def main():
             )
             print('Launching Isolation Bytes Login...')
             try:
-                safe_popen([login_target], creationflags=subprocess.CREATE_NEW_CONSOLE)
+                subprocess.Popen([login_target], creationflags=subprocess.CREATE_NEW_CONSOLE)
             except Exception as e:
                 print(f'  WARNING: could not launch login: {e}')
 

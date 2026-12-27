@@ -35,8 +35,6 @@ if str(BASE_DIR) not in sys.path:
 if str(BASE_DIR / 'cloud') not in sys.path:
     sys.path.insert(0, str(BASE_DIR / 'cloud'))
 
-from utils.subprocess_safe import safe_popen
-
 try:
     import win32serviceutil
     import win32service
@@ -216,7 +214,7 @@ class CloudServerService(win32serviceutil.ServiceFramework if HAS_WIN32 else obj
 
         if os.path.exists(server_exe_to_use):
             # Use the built EXE — it has everything bundled
-            self._server_process = safe_popen(
+            self._server_process = subprocess.Popen(
                 [server_exe_to_use],
                 cwd=local_dir if os.path.exists(local_exe) else str(BASE_DIR),
                 stdout=subprocess.DEVNULL,
@@ -227,7 +225,7 @@ class CloudServerService(win32serviceutil.ServiceFramework if HAS_WIN32 else obj
             self.log.info(f"Server EXE started with PID {self._server_process.pid}")
         else:
             # Fallback: run with Python
-            self._server_process = safe_popen(
+            self._server_process = subprocess.Popen(
                 [python_exe, server_script],
                 cwd=str(BASE_DIR),
                 stdout=subprocess.DEVNULL,
@@ -249,7 +247,7 @@ class CloudServerService(win32serviceutil.ServiceFramework if HAS_WIN32 else obj
         caddyfile = next((p for p in CADDYFILE_CANDIDATES if p and os.path.exists(p)), None)
         if caddy_exe and caddyfile:
             try:
-                self._caddy_process = safe_popen(
+                self._caddy_process = subprocess.Popen(
                     [caddy_exe, 'run', '--config', caddyfile],
                     cwd=os.path.dirname(caddy_exe),
                     stdout=subprocess.DEVNULL,
@@ -271,7 +269,7 @@ class CloudServerService(win32serviceutil.ServiceFramework if HAS_WIN32 else obj
                 if cloudflared_config:
                     cmd += ['--config', cloudflared_config]
                 cmd += ['run', 'isolation-bytes']
-                self._cloudflared_process = safe_popen(
+                self._cloudflared_process = subprocess.Popen(
                     cmd,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.STDOUT,
@@ -303,7 +301,7 @@ class CloudServerService(win32serviceutil.ServiceFramework if HAS_WIN32 else obj
                     # Always prefer the source EXE (latest build)
                     restart_exe = source_exe if os.path.exists(source_exe) else local_exe
                     if os.path.exists(restart_exe):
-                        self._server_process = safe_popen(
+                        self._server_process = subprocess.Popen(
                             [restart_exe],
                             cwd=str(BASE_DIR),
                             stdout=subprocess.DEVNULL,
@@ -312,7 +310,7 @@ class CloudServerService(win32serviceutil.ServiceFramework if HAS_WIN32 else obj
                             env=child_env,
                         )
                     else:
-                        self._server_process = safe_popen(
+                        self._server_process = subprocess.Popen(
                             [python_exe, server_script],
                             cwd=str(BASE_DIR),
                             stdout=subprocess.DEVNULL,
@@ -330,7 +328,7 @@ class CloudServerService(win32serviceutil.ServiceFramework if HAS_WIN32 else obj
                     self.log.warning("Caddy exited. Restarting in 5 seconds...")
                     time.sleep(5)
                     if not self._stop_requested:
-                        self._caddy_process = safe_popen(
+                        self._caddy_process = subprocess.Popen(
                             [caddy_exe, 'run', '--config', caddyfile],
                             cwd=os.path.dirname(caddy_exe),
                             stdout=subprocess.DEVNULL,
@@ -349,7 +347,7 @@ class CloudServerService(win32serviceutil.ServiceFramework if HAS_WIN32 else obj
                         if cloudflared_config:
                             cmd += ['--config', cloudflared_config]
                         cmd += ['run', 'isolation-bytes']
-                        self._cloudflared_process = safe_popen(
+                        self._cloudflared_process = subprocess.Popen(
                             cmd,
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.STDOUT,

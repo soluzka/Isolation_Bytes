@@ -11,7 +11,6 @@ import re
 import subprocess
 import platform
 import concurrent.futures
-from utils.subprocess_safe import safe_run, safe_check_output
 
 # Common ports to identify device types
 _DEVICE_PORTS = {
@@ -55,7 +54,7 @@ def _get_wifi_ip():
             return ''
     try:
         # Use netsh to find the WiFi adapter IP
-        result = safe_run(
+        result = subprocess.run(
             ['netsh', 'interface', 'ip', 'show', 'config'],
             capture_output=True, text=True, timeout=5,
             creationflags=0x08000000  # CREATE_NO_WINDOW
@@ -79,7 +78,7 @@ def _get_wifi_ip():
                 # Empty line might end the section, but keep scanning a bit
                 pass
         # Fallback: try ipconfig
-        result = safe_run(
+        result = subprocess.run(
             ['ipconfig'], capture_output=True, text=True, timeout=5,
             creationflags=0x08000000
         )
@@ -144,13 +143,13 @@ def _ping_ip(ip, timeout=1):
     system = platform.system().lower()
     try:
         if system == 'windows':
-            result = safe_run(
+            result = subprocess.run(
                 ['ping', '-n', '1', '-w', str(timeout * 1000), ip],
                 capture_output=True, timeout=timeout + 2,
                 creationflags=0x08000000  # CREATE_NO_WINDOW
             )
         else:
-            result = safe_run(
+            result = subprocess.run(
                 ['ping', '-c', '1', '-W', str(timeout), ip],
                 capture_output=True, timeout=timeout + 2
             )
@@ -291,7 +290,7 @@ def _get_arp_entries():
     cmds.append(['arp', '-a'])
     for cmd in cmds:
         try:
-            out = safe_check_output(
+            out = subprocess.check_output(
                 cmd, text=True, encoding='utf-8',
                 errors='ignore', timeout=5,
                 creationflags=_no_window

@@ -5,14 +5,11 @@ import base64
 import tempfile
 import zipfile
 import shutil
+import subprocess
 import threading
+import subprocess
 import tkinter as tk
 from tkinter import ttk, messagebox
-
-_PARENT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if _PARENT_DIR not in sys.path:
-    sys.path.insert(0, _PARENT_DIR)
-from utils.subprocess_safe import safe_run, safe_check_call, safe_list2cmdline
 
 
 _SDK_ELEVATION_FLAG = '--sdk-elevation-attempted'
@@ -37,7 +34,7 @@ def _ensure_admin():
         import ctypes
         params = [a for a in sys.argv[1:] if a != _SDK_ELEVATION_FLAG]
         params.append(_SDK_ELEVATION_FLAG)
-        command_line = safe_list2cmdline(params)
+        command_line = subprocess.list2cmdline(params)
         result = ctypes.windll.shell32.ShellExecuteW(
             None, 'runas', sys.executable, command_line, None, 1
         )
@@ -49,12 +46,11 @@ def _ensure_admin():
 
 def _has_dotnet_sdk(dotnet):
     try:
-        result = safe_run(
+        result = subprocess.run(
             [dotnet, '--list-sdks'],
             capture_output=True,
             text=True,
             timeout=30,
-            creationflags=0x08000000,
         )
         return bool(result.stdout.strip())
     except Exception:
@@ -64,7 +60,7 @@ def _has_dotnet_sdk(dotnet):
 def _run_powershell(cmd, description):
     try:
         encoded = base64.b64encode(cmd.encode('utf-16le')).decode('ascii')
-        safe_check_call(
+        subprocess.check_call(
             ['powershell.exe', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
             shell=False,
         )

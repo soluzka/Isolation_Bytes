@@ -687,8 +687,7 @@ def get_installed_kb_patches():
             ['wmic', 'qfe', 'get', 'HotFixID', '/format:csv'],
             shell=False,
             timeout=30,
-            stderr=subprocess.STDOUT,
-            creationflags=0x08000000
+            stderr=subprocess.STDOUT
         )
         text = output.decode('utf-8', errors='replace')
         installed = set()
@@ -1322,8 +1321,7 @@ def _read_scheduled_tasks():
             ['schtasks', '/query', '/fo', 'csv', '/v'],
             shell=False,
             timeout=30,
-            stderr=subprocess.STDOUT,
-            creationflags=0x08000000
+            stderr=subprocess.STDOUT
         )
         text = output.decode('utf-8', errors='replace')
         lines = [l for l in text.splitlines() if l.strip()]
@@ -1367,8 +1365,7 @@ def is_kill_switch_active():
             ['netsh', 'advfirewall', 'firewall', 'show', 'rule', 'name=' + _kill_switch_rule_name()],
             shell=False,
             timeout=10,
-            stderr=subprocess.STDOUT,
-            creationflags=0x08000000
+            stderr=subprocess.STDOUT
         )
         return _kill_switch_rule_name().encode() in output
     except Exception:
@@ -1761,8 +1758,7 @@ def scan_wmi_subscriptions():
             ],
             shell=False,
             timeout=20,
-            stderr=subprocess.STDOUT,
-            creationflags=0x08000000
+            stderr=subprocess.STDOUT
         )
         text = output.decode('utf-8', errors='replace')
         data = json.loads(text) if text.strip() else []

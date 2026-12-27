@@ -1,28 +1,24 @@
 #!/usr/bin/env python3
-r"""Get a Let's Encrypt certificate using DNS-01 challenge via Cloudflare DNS.
+"""Get a Let's Encrypt certificate using DNS-01 challenge via GoDaddy API.
 
-This completely bypasses the need for port 80 to be open and works when the
-site is proxied through Cloudflare, because validation is performed against DNS.
+This completely bypasses the need for port 80 to be open.
+Uses the GoDaddy Personal Access Token (PAT) to create TXT records.
 
 Usage:
     python get_cert.py
 
 Output:
-    C:\caddy\certs\isolation-bytes.com.crt  (certificate + chain)
-    C:\caddy\certs\isolation-bytes.com.key  (private key)
-
-Environment:
-    CLOUDFLARE_API_TOKEN  (preferred) or CLOUDFLARE_API_EMAIL + CLOUDFLARE_API_KEY
-    CERT_DOMAIN           (default: isolation-bytes.com)
-    CERT_DIR              (default: C:/caddy/certs)
+    C:\caddy\certs\soluzka.com.crt  (certificate + chain)
+    C:\caddy\certs\soluzka.com.key  (private key)
 """
 import os
-import re
 import sys
+import json
 import time
 import logging
 import hashlib
 import base64
+import requests
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -39,49 +35,69 @@ from acme import challenges as acme_challenges
 from acme import crypto_util as acme_crypto_util
 import josepy
 
-# Cloudflare DNS solver
-import cloudflare_dns
-
-
-def _validate_fqdn(fqdn):
-    """Allow only standard DNS FQDNs with underscore/hyphen labels."""
-    if not isinstance(fqdn, str) or not fqdn or len(fqdn) > 253:
-        return False
-    if fqdn.startswith('.') or fqdn.endswith('.'):
-        return False
-    label = r'[A-Za-z0-9_]([A-Za-z0-9\-_]{0,61}[A-Za-z0-9])?'
-    return re.fullmatch(f'({label}\\.)+[A-Za-z]{{2,}}', fqdn) is not None
-
-
 # Configuration
-DOMAIN = os.environ.get('CERT_DOMAIN', 'isolation-bytes.com').strip()
-if not _validate_fqdn(DOMAIN):
-    raise SystemExit(f'Invalid CERT_DOMAIN value: {DOMAIN!r}')
-default_cert_dir = 'C:/caddy/certs' if os.name == 'nt' else '/opt/antivirus-server/certs'
-CERT_DIR = Path(os.environ.get('CERT_DIR', default_cert_dir))
+GODADDY_TOKEN = os.environ.get('GODADDY_PAT', 'gd_pat_nPtsrrr2zjljEbheV6vk5hXNGoNc8tvCQq5D2Ug0pTJ_56cfa605')
+DOMAIN = os.environ.get('CERT_DOMAIN', 'soluzka.com')
+CERT_DIR = Path(os.environ.get('CERT_DIR', 'C:/caddy/certs'))
 ACME_DIR = 'https://acme-v02.api.letsencrypt.org/directory'
+
+# GoDaddy API
+GODADDY_API = 'https://api.godaddy.com'
+GODADDY_HEADERS = {
+    'Authorization': f'Bearer {GODADDY_TOKEN}',
+    'Content-Type': 'application/json',
+    'Accept': 'application/json',
+}
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
 log = logging.getLogger(__name__)
 
 
-def wait_for_dns(fqdn, expected_value, max_wait=180):
-    """Wait for the TXT record to propagate using Cloudflare/Google resolvers."""
-    log.info(f'Waiting for DNS propagation (max {max_wait}s)...')
-    try:
-        import dns.resolver
-    except ImportError:
-        log.warning('dnspython not installed; skipping propagation check')
+def godaddy_get_domain_root(fqdn):
+    """Extract root domain from FQDN."""
+    parts = fqdn.rstrip('.').split('.')
+    if len(parts) >= 2:
+        return '.'.join(parts[-2:]), '.'.join(parts[:-2])
+    return fqdn, ''
+
+
+def godaddy_create_txt(fqdn, value):
+    """Create a TXT record on GoDaddy."""
+    root, prefix = godaddy_get_domain_root(fqdn)
+    record_name = prefix if prefix else '@'
+    url = f'{GODADDY_API}/v1/domains/{root}/records/TXT/{record_name}'
+    data = [{'data': value, 'ttl': 600}]
+    log.info(f'Creating TXT: {record_name}.{root} -> {value[:50]}...')
+    r = requests.put(url, headers=GODADDY_HEADERS, json=data, timeout=30)
+    if r.status_code == 200:
+        log.info('TXT record created')
         return True
+    log.error(f'Failed to create TXT: {r.status_code} {r.text}')
+    return False
 
-    resolver = dns.resolver.Resolver()
-    resolver.nameservers = ['1.1.1.1', '8.8.8.8']
-    resolver.timeout = 5
-    resolver.lifetime = 5
 
+def godaddy_delete_txt(fqdn):
+    """Delete TXT record on GoDaddy."""
+    root, prefix = godaddy_get_domain_root(fqdn)
+    record_name = prefix if prefix else '@'
+    url = f'{GODADDY_API}/v1/domains/{root}/records/TXT/{record_name}'
+    log.info(f'Deleting TXT: {record_name}.{root}')
+    r = requests.delete(url, headers=GODADDY_HEADERS, timeout=30)
+    if r.status_code == 204:
+        log.info('TXT record deleted')
+        return True
+    log.warning(f'Delete TXT: {r.status_code} {r.text}')
+    return False
+
+
+def wait_for_dns(fqdn, expected_value, max_wait=180):
+    """Wait for DNS to propagate."""
+    log.info(f'Waiting for DNS propagation (max {max_wait}s)...')
     start = time.time()
     while time.time() - start < max_wait:
         try:
+            import dns.resolver
+            resolver = dns.resolver.Resolver()
             answers = resolver.resolve(fqdn, 'TXT')
             for rdata in answers:
                 val = str(rdata).strip('"')
@@ -179,7 +195,7 @@ def get_certificate():
         txt_name = dns_challenge.chall.validation_domain_name(domain)
 
         # Create TXT record
-        if not cloudflare_dns.create_txt_record(txt_name, txt_value):
+        if not godaddy_create_txt(txt_name, txt_value):
             log.error(f'Failed to create TXT record for {domain}')
             return False
 
@@ -203,7 +219,7 @@ def get_certificate():
             time.sleep(5)
 
         # Only clean up TXT record AFTER verification is done
-        cloudflare_dns.delete_txt_record(txt_name)
+        godaddy_delete_txt(txt_name)
 
         if authz_state.body.status != messages.STATUS_VALID:
             # Try to get error details

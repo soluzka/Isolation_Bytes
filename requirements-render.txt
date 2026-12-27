@@ -98,6 +98,7 @@ redis>=5.0.1
 
 # Let's Encrypt certificate automation
 certbot>=5.7.0
+certbot-dns-godaddy>=2.8.0
 
 # UPnP client for auto port forwarding
 upnpclient>=2.0.3

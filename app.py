@@ -43,13 +43,10 @@ from flask_sqlalchemy import SQLAlchemy
 from flask_login import LoginManager, UserMixin, login_user, login_required, logout_user, current_user
 from router_config import get_home_ip, get_router_config, get_network_info
 import yara as yara_module
-import base64
 import hashlib
 import json
-import secrets
 import traceback
 from pathlib import Path
-from datetime import datetime, timedelta
 # Import network monitor integration module
 from network_monitor_integration import network_bp, get_monitored_network_directories, register_network_monitor_endpoints, set_network_monitor_instance
 # Import network API bridge to fix YARA scanner connection
@@ -89,19 +86,6 @@ def _running_as_administrator():
         return False
 
 
-def _is_path_under_any(path, bases):
-    """Return True if `path` resolves to a location under one of the `bases` directories."""
-    try:
-        real_path = os.path.realpath(path)
-        for base in bases or []:
-            real_base = os.path.realpath(base)
-            if os.path.commonpath([real_path, real_base]) == real_base:
-                return True
-    except (ValueError, OSError):
-        pass
-    return False
-
-
 RUNNING_AS_ADMIN = _running_as_administrator()
 if not RUNNING_AS_ADMIN:
     logger.warning(
@@ -112,16 +96,6 @@ if not RUNNING_AS_ADMIN:
 # Initialize Flask app
 app = Flask(__name__)
 CORS(app)
-
-# SECURITY: Configure Flask security settings
-# Note: SECRET_KEY should be set in environment, not auto-generated
-app.config['SECRET_KEY'] = os.environ.get('FLASK_SECRET_KEY', os.urandom(32).hex())
-# Only use secure cookies in production (HTTPS)
-app.config['SESSION_COOKIE_SECURE'] = os.environ.get('FLASK_ENV') == 'production'
-app.config['SESSION_COOKIE_HTTPONLY'] = True  # Prevent JavaScript access to cookies
-app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'  # CSRF protection
-app.config['PERMANENT_SESSION_LIFETIME'] = 3600  # 1 hour session timeout
-app.config['MAX_CONTENT_LENGTH'] = 100 * 1024 * 1024  # 100MB max upload size
 
 
 @app.context_processor
@@ -197,33 +171,21 @@ def conditional_startup_status_api():
     """
     state = globals().get('conditional_startup_state')
     if not state:
-        # Minimal default response expected by the frontend — all counters
-        # must be present so the UI never renders NaN or undefined tiles.
+        # Minimal default response expected by the frontend
         return jsonify({
             'running': False,
             'last_run': None,
-            'started_at': None,
-            'last_updated': None,
             'duration': None,
             'scanned_files': 0,
             'quarantined_files': 0,
             'errors': 0,
             'process_events': 0,
-            'ml_detections': 0,
-            'ransomware_indicators': 0,
-            'persistence_indicators': 0,
-            'yara_suspicious': 0,
-            'blocked_threats': 0,
             'last_error': None,
             'network_monitor_running': bool(globals().get('network_monitor_running'))
         })
 
     # Copy and add runtime flags to avoid mutating original
     resp = dict(state)
-    # Never expose a successful agent-trigger message as a conditional-startup error.
-    last_error = resp.get('last_error')
-    if isinstance(last_error, str) and last_error.lower().startswith('scan triggered for ') and ' agent(s).' in last_error.lower():
-        resp['last_error'] = None
     resp['network_monitor_running'] = bool(globals().get('network_monitor_running'))
     return jsonify(resp)
 
@@ -378,7 +340,7 @@ def run_startup_compat():
     if callable(fn):
         try:
             fn()
-            return jsonify({'ok': True, 'success': True, 'status': 'started', 'accepted': True, 'message_type': 'success', 'message': 'Conditional startup triggered', 'error': None}), 200
+            return jsonify({'message': 'Conditional startup triggered', 'success': True}), 200
         except Exception as e:
             logging.error(f'Error running conditional startup: {e}')
             return jsonify({'message': 'Failed to trigger', 'error': str(e)}), 500
@@ -386,21 +348,14 @@ def run_startup_compat():
     globals()['conditional_startup_state'] = {
         'running': True,
         'last_run': None,
-        'started_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-        'last_updated': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
         'duration': None,
         'scanned_files': 0,
         'quarantined_files': 0,
         'errors': 0,
         'process_events': 0,
-        'ml_detections': 0,
-        'ransomware_indicators': 0,
-        'persistence_indicators': 0,
-        'yara_suspicious': 0,
-        'blocked_threats': 0,
         'last_error': None
     }
-    return jsonify({'ok': True, 'success': True, 'status': 'started', 'accepted': True, 'message_type': 'success', 'message': 'Conditional startup requested (fallback)', 'error': None}), 200
+    return jsonify({'message': 'Conditional startup requested (fallback)', 'success': True}), 200
 
 # Add direct simple route for network monitored directories (needed by YARA scanner)
 @app.route('/api/network/monitored_directories', methods=['GET'])
@@ -441,9 +396,86 @@ def simple_network_monitored_directories():
         }
     })
 
-# NOTE: The canonical /api/network/monitored_directories handler is
-# simple_network_monitored_directories() defined above. All previous duplicate
-# definitions of this route have been removed to prevent Flask endpoint conflicts.
+# Add direct route for network monitored directories to ensure it's available
+@app.route('/api/network/monitored_directories', methods=['GET'])
+def network_monitored_directories():
+    """Endpoint to get network monitored directories"""
+    try:
+        from network_endpoint import get_network_monitored_directories_handler
+        return get_network_monitored_directories_handler(network_monitor)
+    except Exception as e:
+        # Fallback implementation in case of import errors
+        import os
+        import logging
+        from datetime import datetime
+        from flask import jsonify
+        
+        try:
+            # Get timestamp for last scan
+            last_scan = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            
+            # Define a comprehensive set of monitored directories that cover common system areas
+            monitored_dirs = [
+                # System directories - critical for malware monitoring
+                os.path.join(os.environ.get('SYSTEMROOT', 'C:\\Windows'), 'System32\\drivers\\etc'),
+                os.path.join(os.environ.get('SYSTEMROOT', 'C:\\Windows'), 'System32\\config'),
+                os.path.join(os.environ.get('SYSTEMROOT', 'C:\\Windows'), 'System32\\wbem'),
+                os.path.join(os.environ.get('SYSTEMROOT', 'C:\\Windows'), 'System32\\tasks'),  # Scheduled tasks
+                os.path.join(os.environ.get('SYSTEMROOT', 'C:\\Windows'), 'SysWOW64'),
+                os.path.join(os.environ.get('SYSTEMROOT', 'C:\\Windows'), 'Prefetch'),
+                
+                # User directories - common for user-initiated malware
+                os.path.join(os.environ.get('USERPROFILE', ''), 'Documents'),
+                os.path.join(os.environ.get('USERPROFILE', ''), 'Downloads'),
+                os.path.join(os.environ.get('USERPROFILE', ''), 'Desktop'),
+                os.path.join(os.environ.get('USERPROFILE', ''), 'AppData\\Local\\Temp'),
+                os.path.join(os.environ.get('USERPROFILE', ''), 'AppData\\Roaming'),
+                
+                # Startup locations - critical for persistence mechanisms
+                os.path.join(os.environ.get('PROGRAMDATA', 'C:\\ProgramData'), 'Microsoft\\Windows\\Start Menu\\Programs\\Startup'),
+                os.path.join(os.environ.get('USERPROFILE', ''), 'AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup'),
+            ]
+            
+            # Build response data
+            directories = []
+            for dir_path in monitored_dirs:
+                exists = os.path.exists(dir_path)
+                accessible = exists and os.access(dir_path, os.R_OK)
+                file_count = 0
+                
+                if accessible:
+                    try:
+                        file_count = len([f for f in os.listdir(dir_path) if os.path.isfile(os.path.join(dir_path, f))])
+                    except Exception:
+                        logging.warning(f"Failed to count files in {dir_path}", exc_info=False)
+                
+                directories.append({
+                    'path': dir_path,
+                    'exists': exists,
+                    'accessible': accessible,
+                    'file_count': file_count
+                })
+            
+            return jsonify({
+                'success': True,
+                'monitoring_status': {
+                    'enabled': True,
+                    'last_scan': last_scan,
+                    'total_directories': len(directories),
+                    'directories': directories
+                }
+            })
+            
+        except Exception as e2:
+            logging.error(f"Complete fallback error: {str(e2)}")
+            return jsonify({
+                'success': False,
+                'error': str(e2),
+                'monitoring_status': {
+                    'enabled': False,
+                    'directories': []
+                }
+            }), 500
 
 # Network monitor instance will be initialized on first request (to avoid duplicate starts and ensure runtime paths are available)
 # set_network_monitor_instance will be called when the monitor is created in initialize_monitors()
@@ -513,13 +545,6 @@ basedir = os.path.abspath(os.path.dirname(__file__))
 dotenv_path = ENV_FILE
 if os.path.exists(dotenv_path):
     load_dotenv(dotenv_path)
-# service.cache is normally created by the installer/launcher. If it's
-# missing (dev checkout, manual run), fall back to the project .env so
-# CLOUD_API_KEY and friends are still available and the cloud agent can
-# register. Existing environment variables always win (no override).
-_fallback_env = os.path.join(basedir, '.env')
-if os.path.exists(_fallback_env):
-    load_dotenv(_fallback_env)
 
 # Expand %ProgramData% and other Windows env vars in runtime dir
 _default_runtime = os.path.join(os.environ.get('ProgramData', r'C:\\ProgramData'), 'AntivirusServer')
@@ -571,48 +596,30 @@ DEFAULT_MONITORED_DIRECTORIES = [
     os.path.join(os.environ.get('USERPROFILE', ''), 'Desktop'),
     os.path.join(os.environ.get('USERPROFILE', ''), 'Pictures'),
     os.path.join(os.environ.get('USERPROFILE', ''), 'Videos'),
-
+    
     # Temporary folders - common for dropper malware
     os.path.join(os.environ.get('TEMP', '')),
-    os.path.join(os.environ.get('SYSTEMROOT', 'C:\\Windows'), 'Temp'),
-
+    os.path.join(os.environ.get('SYSTEMROOT', 'C:\Windows'), 'Temp'),
+    
     # Startup locations - persistence mechanisms
-    os.path.join(os.environ.get('APPDATA', ''), 'Microsoft\\Windows\\Start Menu\\Programs\\Startup'),
-
+    os.path.join(os.environ.get('APPDATA', ''), 'Microsoft\Windows\Start Menu\Programs\Startup'),
+    
     # AppData locations - commonly abused for hiding malware
     os.path.join(os.environ.get('APPDATA', '')),
     os.path.join(os.environ.get('LOCALAPPDATA', '')),
-
+    
     # System locations that might be compromised
-    os.path.join(os.environ.get('SYSTEMROOT', 'C:\\Windows'), 'System32'),
-
-    # ── Web server roots — webshells are typically dropped here ──────────────
-    # IIS (Windows default web root)
-    os.path.join(os.environ.get('SystemDrive', 'C:'), 'inetpub', 'wwwroot'),
-    os.path.join(os.environ.get('SystemDrive', 'C:'), 'inetpub', 'wwwroot', 'asp'),
-    os.path.join(os.environ.get('SystemDrive', 'C:'), 'inetpub', 'wwwroot', 'aspnet_client'),
-    # XAMPP
-    os.path.join(os.environ.get('SystemDrive', 'C:'), 'xampp', 'htdocs'),
-    # WAMP
-    os.path.join(os.environ.get('SystemDrive', 'C:'), 'wamp', 'www'),
-    os.path.join(os.environ.get('SystemDrive', 'C:'), 'wamp64', 'www'),
-    # User-local web roots
-    os.path.join(os.environ.get('USERPROFILE', ''), 'www'),
-    os.path.join(os.environ.get('USERPROFILE', ''), 'public_html'),
-    os.path.join(os.environ.get('USERPROFILE', ''), 'htdocs'),
-    os.path.join(os.environ.get('USERPROFILE', ''), 'Sites'),
+    os.path.join(os.environ.get('SYSTEMROOT', 'C:\Windows'), 'System32'),
 ]
-# Strip entries that don't exist so they don't clutter scan results
-DEFAULT_MONITORED_DIRECTORIES = [d for d in DEFAULT_MONITORED_DIRECTORIES if d and os.path.isdir(d)]
 
 # Initialize encryption key
-# SECURITY: Never auto-generate FERNET_KEY - must be provided by admin
 FERNET_KEY = os.getenv('FERNET_KEY')
 if not FERNET_KEY:
-    raise EnvironmentError(
-        "FERNET_KEY environment variable must be set. "
-        "Generate one with: python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
-    )
+    # Generate a new key if none exists
+    FERNET_KEY = Fernet.generate_key()
+    # Save to .env for future use
+    with open(ENV_FILE, 'a') as f:
+        f.write(f'\nFERNET_KEY={FERNET_KEY.decode()}')
 
 # Initialize login manager
 login_manager = LoginManager()
@@ -683,7 +690,8 @@ def initialize_monitors():
 
         folder_watcher = FolderWatcher(directories)
         folder_watcher.start()
-        _initialized = True  # Mark initialized INSIDE the guard so it actually takes effect
+
+_initialized = True
 
 # Initialize threat detection
 class ThreatDetectionModel:
@@ -813,28 +821,9 @@ def login():
         password = request.form.get('password')
         
         user = User.query.filter_by(username=username).first()
-        # Use bcrypt to verify the hashed password — never compare plaintext
-        if user and user.password:
-            try:
-                import bcrypt as _bcrypt
-                _password_ok = _bcrypt.checkpw(
-                    password.encode('utf-8'),
-                    user.password.encode('utf-8') if isinstance(user.password, str) else user.password
-                )
-            except Exception:
-                # Fallback for legacy plaintext-stored passwords (first-login migration)
-                _password_ok = (user.password == password)
-                if _password_ok:
-                    # Migrate to hashed on successful legacy login
-                    try:
-                        import bcrypt as _bcrypt
-                        user.password = _bcrypt.hashpw(password.encode('utf-8'), _bcrypt.gensalt()).decode('utf-8')
-                        db.session.commit()
-                    except Exception:
-                        pass
-            if _password_ok:
-                login_user(user, remember=True)
-                return redirect(url_for('index'))
+        if user and user.password == password:  # In a real app, use proper password hashing
+            login_user(user, remember=True)
+            return redirect(url_for('index'))
         
         flash('Invalid username or password')
     return send_from_directory('website', 'login.html')
@@ -1126,19 +1115,17 @@ def scan():
         try:
             file_path = result.split(": ", 1)[-1].strip()
             if os.path.exists(file_path):
-                # Get ML prediction from the best available model.
+                # Get ML prediction from the best available model
                 score, model = _get_best_ml_score(file_path)
-                # A YARA hit is a finding even when no ML model is available or
-                # scores it below the threshold; dropping it hid real matches.
-                results.append({
-                    'file': file_path,
-                    'size': os.path.getsize(file_path),
-                    'ml_prediction': 'malicious' if (score is not None and score >= 0.60) else 'suspicious',
-                    'anomaly_score': float(score) if score is not None else None,
-                    'model': model,
-                    'is_malicious': bool(score is not None and score >= 0.60),
-                    'yara_match': True,
-                })
+                if score is not None and score >= 0.60:
+                    results.append({
+                        'file': file_path,
+                        'size': os.path.getsize(file_path),
+                        'ml_prediction': 'malicious',
+                        'anomaly_score': float(score),
+                        'model': model,
+                        'is_malicious': True
+                    })
         except Exception as e:
             logger.error(f"Error processing scan result {result}: {str(e)}")
             continue
@@ -1442,13 +1429,6 @@ basedir = os.path.abspath(os.path.dirname(__file__))
 dotenv_path = ENV_FILE
 if os.path.exists(dotenv_path):
     load_dotenv(dotenv_path)
-# service.cache is normally created by the installer/launcher. If it's
-# missing (dev checkout, manual run), fall back to the project .env so
-# CLOUD_API_KEY and friends are still available and the cloud agent can
-# register. Existing environment variables always win (no override).
-_fallback_env = os.path.join(basedir, '.env')
-if os.path.exists(_fallback_env):
-    load_dotenv(_fallback_env)
 
 # Initialize admin credentials from environment variables
 
@@ -1540,11 +1520,6 @@ def _get_best_ml_score(file_path):
             return None, None
 
         server_url = _clean_val(os.environ.get('LICENSE_SERVER') or 'https://isolation-bytes.com')
-        # Basic SSRF guard: require a plain http(s) license-server URL with a host
-        # and no embedded credentials before POSTing scan metadata.
-        p = urlparse(server_url)
-        if p.scheme not in ('http', 'https') or not p.hostname or p.username is not None or p.password is not None:
-            return None, None
         resp = requests.post(
             f'{server_url.rstrip("/")}/api/ml/score',
             json={'hash': file_hash, 'size': file_size, 'file_path': file_path},
@@ -1736,7 +1711,7 @@ app.config['SESSION_PERMANENT'] = False
 app.config['SESSION_USE_SIGNER'] = True
 app.config['SESSION_COOKIE_SECURE'] = True
 app.config['SESSION_COOKIE_HTTPONLY'] = True
-app.config['SECRET_KEY'] = SECRET_KEY
+app.config['SECRET_KEY'] = os.getenv('SECRET_KEY', 'dev-key')
 
 # Initialize Flask-Login
 login_manager = LoginManager()
@@ -1802,7 +1777,7 @@ app.template_folder = os.path.join(os.path.dirname(__file__), 'templates')
 app.static_folder = os.path.join(os.path.dirname(__file__), 'static')
 
 # Configure secret key for session management
-app.config['SECRET_KEY'] = SECRET_KEY
+app.config['SECRET_KEY'] = os.getenv('SECRET_KEY', 'dev-key')
 
 # Initialize login manager
 login_manager = LoginManager()
@@ -2121,7 +2096,7 @@ from network_monitor_base import NetworkMonitor
 from network_security import NetworkSecurityManager
 from utils.paths import get_resource_path
 from folder_watcher import load_scan_directories
-from safe_downloader import extract_archive, _is_safe_url, download_and_scan
+from safe_downloader import extract_archive
 from antivirus_cli import scan_file_for_viruses_with_test_flag, file_hashes
 from advanced_threat_detector import detector
 import conditional_startup
@@ -2218,8 +2193,6 @@ def index():
 conditional_startup_state = {
     'running': False,
     'last_run': None,
-    'started_at': None,
-    'last_updated': None,
     'duration': None,
     'scanned_files': 0,
     'quarantined_files': 0,
@@ -2229,7 +2202,6 @@ conditional_startup_state = {
     'ransomware_indicators': 0,
     'persistence_indicators': 0,
     'yara_suspicious': 0,
-    'blocked_threats': 0,
     'last_error': None,
 }
 
@@ -2262,12 +2234,8 @@ def record_conditional_startup_run(scan_data=None, duration=None, error=None):
     conditional_startup_state.update({
         'running': False,
         'last_run': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-        'last_updated': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
         'duration': round(duration, 2) if duration is not None else None,
-        # Use the stable integer counter so the number never decreases mid-scan.
-        # scanned_files is a dict that grows during scanning; len() on it
-        # fluctuates when the UI polls mid-run, causing the counter to jump.
-        'scanned_files': results.get('scanned_files_count') or count('scanned_files'),
+        'scanned_files': count('scanned_files'),
         'quarantined_files': count('quarantined_files'),
         'errors': count('errors'),
         'process_events': count('process_events'),
@@ -2275,7 +2243,6 @@ def record_conditional_startup_run(scan_data=None, duration=None, error=None):
         'ransomware_indicators': count('ransomware_indicators'),
         'persistence_indicators': persistence_count,
         'yara_suspicious': count('yara_suspicious'),
-        'blocked_threats': conditional_startup_state.get('blocked_threats', 0),
         'last_error': str(error) if error else None,
     })
     return conditional_startup_state
@@ -2291,75 +2258,27 @@ def conditional_startup_status():
 
 @app.route('/run_startup', methods=['POST'])
 def run_startup():
-    """Run conditional startup scans in a background thread.
-
-    Returns immediately with {"status": "started"} so Flask stays responsive
-    and the frontend's 5-second /api/conditional_startup/status polls return
-    live incremental counts (Files Scanned, Quarantined, YARA Suspicious, …)
-    instead of jumping from 0 to final all at once.
-    """
-    # Prevent launching a second scan while one is already running.
-    if conditional_startup_state.get('running'):
-        return jsonify({"status": "already_running",
-                        "message": "A scan is already in progress"}), 200
-
-    now_str = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    conditional_startup_state.update({
-        'running': True,
-        'started_at': now_str,
-        'last_updated': now_str,
-        'last_run': None,
-        'duration': None,
-        'scanned_files': 0,
-        'quarantined_files': 0,
-        'errors': 0,
-        'process_events': 0,
-        'ml_detections': 0,
-        'ransomware_indicators': 0,
-        'persistence_indicators': 0,
-        'yara_suspicious': 0,
-        'blocked_threats': 0,
-        'last_error': None,
-    })
-
-    def _progress(results):
-        """Called by conditional_startup after every file completes."""
-        persistence = results.get('persistence_indicators') or {}
-        persistence_count = sum(
-            len(v) for v in persistence.values() if isinstance(v, (list, tuple, dict))
-        )
-        conditional_startup_state.update({
-            'last_updated': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-            'scanned_files': results.get('scanned_files_count', 0),
-            'quarantined_files': len(results.get('quarantined_files') or []),
-            'errors': len(results.get('errors') or []),
-            'process_events': len(results.get('process_events') or []),
-            'ml_detections': len(results.get('ml_detections') or []),
-            'ransomware_indicators': len(results.get('ransomware_indicators') or []),
-            'persistence_indicators': persistence_count,
-            'yara_suspicious': len(results.get('yara_suspicious') or []),
+    """Run conditional startup scans (all monitored directories and all processes)"""
+    try:
+        from conditional_startup import run_conditional_startup_logic
+        conditional_startup_state['running'] = True
+        start_time = time.time()
+        scan_data = run_conditional_startup_logic(open_browser=False)
+        duration = time.time() - start_time
+        record_conditional_startup_run(scan_data, duration)
+        scan_data, _ = normalize_conditional_startup_data(scan_data)
+        return jsonify({
+            "status": "success",
+            "results": scan_data.get("results", []),
+            "errors": scan_data.get("errors", []),
+            "log": scan_data.get("log", ""),
+            "scanned_directories": load_scan_directories(),
+            "scan_time": f"{duration:.2f} seconds",
+            "timestamp": datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         })
-
-    def _run():
-        try:
-            from conditional_startup import run_conditional_startup_logic
-            start_time = time.time()
-            scan_data = run_conditional_startup_logic(
-                open_browser=False, progress_callback=_progress)
-            duration = time.time() - start_time
-            record_conditional_startup_run(scan_data, duration)
-        except Exception as e:
-            logging.error(f"Background scan error: {e}")
-            record_conditional_startup_run(error=e)
-
-    t = threading.Thread(target=_run, name='conditional-startup-scan', daemon=True)
-    t.start()
-
-    return jsonify({
-        "status": "started",
-        "message": "Scan started. Poll /api/conditional_startup/status for live progress.",
-        "timestamp": now_str,
-    })
+    except Exception as e:
+        record_conditional_startup_run(error=e)
+        return jsonify({"status": "error", "message": str(e)}), 500
 
 # Route for conditional startup
 @app.route('/run_conditional_startup', methods=['POST'])
@@ -2371,7 +2290,7 @@ def run_conditional_startup_route():
         results = conditional_startup.run_conditional_startup_logic(open_browser=False)
         return jsonify({
             'status': 'success',
-            'scanned_files': results.get('scanned_files_count') or len(results.get('scanned_files') or []),
+            'scanned_files': results.get('scanned_files', []),
             'quarantined_files': results.get('quarantined_files', []),
             'errors': results.get('errors', []),
             'process_events': results.get('process_events', []),
@@ -2459,11 +2378,15 @@ def toggle_network_monitor(action):
         logging.error(f"Error toggling network monitor: {str(e)}")
         return jsonify({'success': False, 'error': str(e)}), 500
 
-# Route to get network monitored directories (canonical — delegates to simple_network_monitored_directories)
-# NOTE: Flask does not allow the same URL to be registered twice.  The canonical
-# implementation lives in simple_network_monitored_directories() above.
+# Route to get network monitored directories
+@app.route('/api/network/monitored_directories', methods=['GET'])
 def get_network_monitored_directories_endpoint():
-    return simple_network_monitored_directories()
+    try:
+        # Get network monitored directories
+        return get_network_monitored_directories_handler(network_monitor)
+    except Exception as e:
+        logging.error(f"Error getting network monitored directories: {str(e)}")
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 # Route to get folder watcher paths
 @app.route('/get_folder_watcher_paths', methods=['GET'])
@@ -2848,12 +2771,9 @@ def safe_download_route():
                 # Get original file path and URL
                 original_path = download_info['path']
                 url = download_info['url']
-
-                # Resolve the path and enforce that the destination stays inside
-                # one of the configured monitored folders (prevents traversal like
-                # C:\monitored\..\windows\evil.dll).
-                original_path = os.path.abspath(original_path)
-                if not _is_path_under_any(original_path, monitored_folders):
+                
+                # Ensure the destination is in a monitored folder
+                if not any(original_path.startswith(folder) for folder in monitored_folders):
                     logging.warning(f"Download path {original_path} is not in monitored folders")
                     results.append({
                         'url': url,
@@ -2861,10 +2781,10 @@ def safe_download_route():
                         'error': 'Download path is not in monitored folders'
                     })
                     continue
-
+                
                 # Create directories if they don't exist
                 os.makedirs(os.path.dirname(original_path), exist_ok=True)
-
+                
                 # Download and scan to original location
                 scan_result = download_and_scan(url, original_path)
                 results.append({
@@ -2984,6 +2904,13 @@ def start_realtime():
         
         if not folder_watcher_running and folder_watcher is not None:
             folder_watcher.start()
+
+        # Start the advanced EDR (ADR) protection engine
+        try:
+            from security.edr import get_edr_manager
+            get_edr_manager().start()
+        except Exception as edr_exc:
+            logging.warning(f"Could not start EDR engine: {edr_exc}")
         
         # Set status flag
         rtp_status_flag = 'ENABLED'
@@ -3405,45 +3332,56 @@ def safe_download_service():
             if not DOWNLOAD_QUEUE.empty():
                 with DOWNLOAD_QUEUE_LOCK:
                     download = DOWNLOAD_QUEUE.get()
-
+                    
                 url = download.get('url')
                 if not url:
                     continue
-
-                # Validate the remote URL to prevent SSRF
-                if not _is_safe_url(url):
-                    logging.warning(f"Blocked unsafe download URL in queue: {url}")
-                    continue
-
-                encrypted_path = download.get('encrypted_output')
-                if not encrypted_path:
-                    continue
-
-                encrypted_path = os.path.abspath(encrypted_path)
-                # Restrict final output to the configured encrypted folder or the
-                # project/runtime directory so a queued request cannot write elsewhere.
-                allowed_bases = [ENCRYPTED_FOLDER] if 'ENCRYPTED_FOLDER' in globals() else []
-                if not allowed_bases:
-                    allowed_bases = [os.path.dirname(os.path.abspath(__file__))]
-                if not _is_path_under_any(encrypted_path, allowed_bases):
-                    logging.warning(f"Blocked download output outside allowed base: {encrypted_path}")
-                    continue
-
-                try:
-                    result = download_and_scan(url, encrypted_path)
-                    if result.get('ok'):
-                        logging.info(f"File downloaded, scanned, and encrypted to {encrypted_path}")
-                    else:
-                        logging.warning(f"Download rejected: {result.get('error')}")
-                except Exception as e:
-                    logging.error(f"Error processing download from {url}: {str(e)}")
-                    continue
-
+                    
+                # Create temporary directory for download
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    # Download file
+                    try:
+                        response = requests.get(url, stream=True, timeout=30)
+                        response.raise_for_status()
+                        
+                        # Save to temporary file
+                        temp_file = os.path.join(temp_dir, 'downloaded_file')
+                        with open(temp_file, 'wb') as f:
+                            for chunk in response.iter_content(chunk_size=8192):
+                                f.write(chunk)
+                        
+                        # Scan file for viruses
+                        scan_success, malware_found, msg = scan_file_for_viruses(temp_file)
+                        if malware_found:
+                            logging.warning(f"Download from {url} contains malware")
+                            continue
+                            
+                        # Extract if archive
+                        if extract_archive(temp_file, temp_dir):
+                            # Scan extracted files
+                            for root, _, files in os.walk(temp_dir):
+                                for file in files:
+                                    file_path = os.path.join(root, file)
+                                    scan_success, malware_found, msg = scan_file_for_viruses(file_path)
+                                    if malware_found:
+                                        logging.warning(f"Extracted file {file} contains malware")
+                                        continue
+                                        
+                        # Encrypt and save file
+                        encrypted_path = download.get('encrypted_output')
+                        if encrypted_path:
+                            encrypt_file(temp_file, encrypted_path)
+                            logging.info(f"File successfully downloaded, scanned, and encrypted to {encrypted_path}")
+                            
+                    except Exception as e:
+                        logging.error(f"Error processing download from {url}: {str(e)}")
+                        continue
+                        
         except Exception as e:
             logging.error(f"Error in safe download service: {str(e)}")
             time.sleep(5)  # Wait before retrying
             continue
-
+            
         time.sleep(1)  # Prevent CPU hogging
 
 
@@ -3589,13 +3527,12 @@ if __name__ == '__main__':
 
     login_path = _find_login_exe()
     try:
-        if os.path.exists(login_path) and subprocess.run([login_path, '--verify'], timeout=30,  # nosec B603
-                                                          creationflags=0x08000000).returncode == 0:
+        if os.path.exists(login_path) and subprocess.run([login_path, '--verify'], timeout=30).returncode == 0:
             pass
         else:
             print('Activation required. Opening Isolation Bytes Login...')
             if os.path.exists(login_path):
-                subprocess.Popen([login_path], creationflags=subprocess.CREATE_NEW_CONSOLE)  # nosec B603
+                subprocess.Popen([login_path], creationflags=subprocess.CREATE_NEW_CONSOLE)
             else:
                 print(f'Login launcher not found at {login_path}.')
             sys.exit(1)
@@ -3603,7 +3540,7 @@ if __name__ == '__main__':
         print(f'Activation check failed: {e}. Opening login...')
         if os.path.exists(login_path):
             try:
-                subprocess.Popen([login_path], creationflags=subprocess.CREATE_NEW_CONSOLE)  # nosec B603
+                subprocess.Popen([login_path], creationflags=subprocess.CREATE_NEW_CONSOLE)
             except Exception as e2:
                 print(f'Could not open login: {e2}')
         sys.exit(1)
@@ -3869,7 +3806,7 @@ if not FERNET_KEY or len(FERNET_KEY) != 44:
 secure_key = SecureBuffer(FERNET_KEY.encode() if isinstance(FERNET_KEY, str) else FERNET_KEY)
 FERNET_INSTANCE = Fernet(secure_key.get_bytes())
 
-__version__ = "1.8.950.0"
+__version__ = "9.11.12"
 
 # --- Robust EXE folder detection for all file/shortcut creation ---
 def get_basedir():
@@ -4075,11 +4012,7 @@ print(encrypt_message(f"[LOG] Waiting for launch: Flask server is about to start
 
 dotenv_path = ENV_FILE
 if not os.path.exists(dotenv_path):
-    _fallback_env = os.path.join(basedir, '.env')
-    if os.path.exists(_fallback_env):
-        load_dotenv(_fallback_env)
-    else:
-        print(encrypt_message(f"[WARNING] .env file not found at {dotenv_path}. Environment variables may not be loaded."))
+    print(encrypt_message(f"[WARNING] .env file not found at {dotenv_path}. Environment variables may not be loaded."))
 else:
     load_dotenv(dotenv_path)
 import shutil
@@ -4241,7 +4174,7 @@ if getattr(sys, 'frozen', False):
 else:
     basedir = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__, template_folder=os.path.join(basedir, 'templates'))
-app.secret_key = os.environ.get('CLOUD_SECRET_KEY') or os.environ.get('SECRET_KEY') or secrets.token_hex(32)
+app.secret_key = 'supersecretkey'  # Change this in production
 
 @app.route('/phishing_dashboard')
 def phishing_dashboard():
@@ -4501,34 +4434,73 @@ def scan_and_quarantine_clean(filepath):
         return False
 @app.route('/safe-download', methods=['POST'])
 def safe_download():
-    """Download a user-supplied URL, scan it, and store the encrypted result."""
-    url = request.values.get('url')
-    if not url:
-        return render_template('safe_download.html', error='No URL provided')
-
-    if not _is_safe_url(url):
-        return render_template('safe_download.html', error='Unsafe or invalid URL')
-
-    # Derive a safe filename from the URL; prevent path traversal/injection.
-    parsed = urlparse(url)
-    filename = secure_filename(os.path.basename(parsed.path) or 'downloaded_file')
-    if not filename or filename in ('.', '..'):
-        filename = 'downloaded_file'
-    encrypted_name = filename + '.encrypted'
-    encrypted_path = os.path.abspath(os.path.join(ENCRYPTED_FOLDER, encrypted_name))
-    if not _is_path_under_any(encrypted_path, [ENCRYPTED_FOLDER]):
-        return render_template('safe_download.html', error='Invalid output path')
-
+    # Download file
     try:
+        response = requests.get(url, stream=True, timeout=30)
+        response.raise_for_status()
+        parsed = urlparse(url)
+        filename = os.path.basename(parsed.path) or 'downloaded_file'
+        download_path = os.path.join(temp_dir, filename)
+        with open(get_resource_path(os.path.join(download_path)), 'wb') as f:
+            for chunk in response.iter_content(chunk_size=8192):
+                f.write(chunk)
+        time.sleep(10)
+        del response
+        gc.collect()
+    except Exception as e:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        return render_template('new_safe_download.html', error=f'Failed to download file: {e}')
+
+    # Scan for malware using scan_utils
+    scan_success, malware_found, msg = scan_file_for_viruses(download_path)
+    logging.info(encrypt_message(f"Antivirus scan for {download_path}: {msg}"))
+    if not scan_success:
+        os.remove(download_path)
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        return render_template('new_safe_download.html', error='Antivirus scan failed. Download rejected.')
+    if malware_found:
+        from quarantine_utils import quarantine_file  # Ensure the function is imported
+
+    # Extract if archive
+    time.sleep(10)
+    gc.collect()
+    archive_exts = ['.zip', '.tar', '.tar.gz', '.tgz', '.tar.bz2', '.tbz', '.tar.xz', '.txz', '.rar', '.7z']
+    if any(filename.lower().endswith(ext) for ext in archive_exts):
+        extract_dir = os.path.join(temp_dir, 'extracted')
+        os.makedirs(extract_dir, exist_ok=True)
+        try:
+            if filename.lower().endswith('.zip'):
+                with zipfile.ZipFile(download_path, 'r') as zip_ref:
+                    zip_ref.extractall(extract_dir)
+            elif filename.lower().endswith(('.tar', '.tar.gz', '.tgz', '.tar.bz2', '.tbz', '.tar.xz', '.txz')):
+                with tarfile.open(download_path) as tar_ref:
+                    tar_ref.extractall(extract_dir, members=_safe_members(tar_ref), filter="data")
+            else:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                return render_template('safe_download.html', error=f'Unsupported archive format: {filename}')
+            shutil.make_archive(extract_dir, 'zip', extract_dir)
+            file_to_encrypt = extract_dir + '.zip'
+        except Exception as e:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            return render_template('safe_download.html', error=f'Failed to extract archive: {e}')
+
+    # Encrypt file
+    time.sleep(10)
+    gc.collect()
+    encrypted_name = filename + '.encrypted'
+    encrypted_path = os.path.join(temp_dir, encrypted_name)
+    try:
+        encrypt_file(file_to_encrypt, encrypted_path)
+        # Move encrypted file to ENCRYPTED_FOLDER for download
         os.makedirs(ENCRYPTED_FOLDER, exist_ok=True)
-        result = download_and_scan(url, encrypted_path)
-        if not result.get('ok'):
-            return render_template('safe_download.html', error=f"Download rejected: {result.get('error', 'unknown')}")
+        final_path = os.path.join(ENCRYPTED_FOLDER, encrypted_name)
+        shutil.move(encrypted_path, final_path)
+        shutil.rmtree(temp_dir, ignore_errors=True)
         download_url = url_for('download_encrypted_file', filename=encrypted_name)
         return render_template('safe_download.html', success='File downloaded, scanned, and encrypted successfully!', download_url=download_url)
     except Exception as e:
-        logging.error(f"Safe download failed for {url}: {e}")
-        return render_template('safe_download.html', error=f'Failed to download file: {e}')
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        return render_template('safe_download.html', error=f'Unexpected error: {e}')
 
 @app.route('/download_encrypted/<filename>')
 def download_encrypted_file(filename):
@@ -5482,7 +5454,7 @@ def run_conditional_startup():
             return redirect(url_for('index'))
         try:
             start_time = time.time()
-            scan_data = run_conditional_startup_logic(open_browser=False)
+            scan_data = run_conditional_startup_logic()
             duration = time.time() - start_time
             results, output = normalize_conditional_startup_data(scan_data)
             summary = dict(record_conditional_startup_run(scan_data, duration))
@@ -5525,7 +5497,7 @@ def perform_action(action):
         
         elif action == 'run_conditional_startup':
             from conditional_startup import run_conditional_startup_logic
-            results = run_conditional_startup_logic(open_browser=False)
+            results = run_conditional_startup_logic()
             return jsonify({'success': True, 'results': results})
         
         elif action == 'scan_all_monitored':
@@ -5703,6 +5675,139 @@ def scan_pages():
     # Automatically trigger the manual scan for pages
     scan_result = perform_manual_scan_pages()
     return render_template('index.html', scan_results=scan_result, status='ON')
+
+@app.route('/something', methods=['POST'])
+def scan_all_monitored():
+    """Scan all monitored folders for threats using ML models."""
+    try:
+        results = []
+        monitored_folders = load_scan_directories()
+        
+        for folder in monitored_folders:
+            if not os.path.exists(folder):
+                continue
+                
+            for root, _, files in os.walk(folder):
+                for file in files:
+                    file_path = os.path.join(root, file)
+                    try:
+                        # Skip system files and directories
+                        if any(sys_dir in file_path.lower() for sys_dir in ['windows', 'program files']):
+                            continue
+                            
+                        # Skip if file is in quarantine
+                        if QUARANTINE_FOLDER in file_path.lower():
+                            continue
+                            
+                        # Perform ML-based threat detection
+                        ml_results = detect_threat(file_path)
+                        
+                        # Check for traditional threats
+                        is_traditional_threat = is_infected(file_path)
+                        
+                        # Combine results
+                        result = {
+                            'file_path': file_path,
+                            'size': os.path.getsize(file_path),
+                            'last_modified': os.path.getmtime(file_path),
+                            'ml_results': ml_results,
+                            'is_traditional_threat': is_traditional_threat
+                        }
+                        results.append(result)
+                        
+                        # If any threat is detected, handle it
+                        if ml_results.get('malware', {}).get('prediction', 0) == 1 or is_traditional_threat:
+                            handle_threat(file_path, 'malware')
+                        if ml_results.get('ddos', {}).get('prediction', 0) == 1:
+                            handle_threat(file_path, 'ddos')
+                        if ml_results.get('exfiltration', {}).get('prediction', 0) == 1:
+                            handle_threat(file_path, 'exfiltration')
+                        if ml_results.get('lateral_movement', {}).get('prediction', 0) == 1:
+                            handle_threat(file_path, 'lateral_movement')
+                            
+                    except Exception as e:
+                        logging.error(f"Error scanning {file_path}: {e}")
+                        continue
+        
+        return jsonify({
+            'status': 'success',
+            'results': results,
+            'total_files_scanned': len(results)
+        })
+    except Exception as e:
+        logging.error(f"Error in scan_all_monitored: {e}")
+        return jsonify({'status': 'error', 'message': str(e)}), 500
+    except Exception as e:
+        logging.info(encrypt_message(f"Web: Starting scan of all monitored folders from {request.remote_addr}"))
+    # Get monitored folders directly from FolderWatcher
+    monitored_folders = folder_watcher.get_directories()
+    
+    if not monitored_folders:
+        error_msg = "No monitored folders configured. Please check scan_directories.txt or folder_watcher configuration."
+        logging.error(encrypt_message(error_msg))
+        return render_template('index.html', 
+                                   scan_results=error_msg,
+                                   status='ERROR')    
+    results = []
+    total_scanned = 0
+    max_file_size = 100 * 1024 * 1024  # 100 MB
+    # Scan each monitored folder
+    for folder in monitored_folders:
+        logging.info(encrypt_message(f"Scanning folder: {folder}"))
+        return psutil.net_io_counters().bytes_sent / psutil.boot_time()
+
+def get_login_attempts():
+    """Get login attempt count from Windows security logs."""
+
+    for root, _, files in os.walk(folder):
+        for filename in files:
+            filepath = os.path.join(root, filename)
+            try:
+                # Check if the file size exceeds the maximum allowed size
+                if os.path.getsize(filepath) > max_file_size:
+                    # Use debug level to avoid filling logs with large file warnings
+                    logging.debug(encrypt_message(f"Silently skipping large file {filepath} ({os.path.getsize(filepath) / (1024 * 1024):.2f} MB)"))
+                    continue
+
+                # Standard virus scan
+                scan_success, malware_found, msg = scan_file_for_viruses(filepath)
+                total_scanned += 1
+                if not scan_success:
+                    results.append(f"Scan failed for {filepath}: {msg}")
+                elif malware_found:
+                    results.append(f"Threat found in {filepath}: {msg}")
+                # Windows Defender scan if available
+                if platform.system() == "Windows":
+                    try:
+                        safe_path = filepath.replace("'", "''")
+                        defender_result = subprocess.run(  # nosem; nosec B603
+                            ["powershell", "-Command", f"Start-MpScan -ScanPath '{safe_path}' -ScanType CustomScan"],
+                            capture_output=True,
+                            text=True,
+                            timeout=300,
+                            creationflags=subprocess.CREATE_NO_WINDOW
+                        )
+                        if defender_result.returncode != 0:
+                            results.append(f"Windows Defender found threat in {filepath}")
+                    except Exception as e:
+                        logging.error(f"Windows Defender scan failed for {filepath}: {e}")
+                # ClamAV scan if available and enabled
+                if USE_CLAMAV and platform.system() != "Windows":
+                    try:
+                        import clamd
+                        cd = clamd.ClamdUnixSocket()
+                        clam_result = cd.scan(filepath)
+                        if clam_result and filepath in clam_result:
+                            results.append(f"ClamAV found threat in {filepath}")
+                    except Exception as e:
+                        logging.error(f"ClamAV scan failed for {filepath}: {e}")
+            except Exception as e:
+                logging.error(f"Error scanning file {filepath}: {e}")
+                results.append(f"Error scanning {filepath}: {str(e)}")
+        scan_summary = f"Scan complete. Total files scanned: {total_scanned}"
+        if results:
+            scan_summary += f"\nIssues found:\n" + "\n".join(results)
+        return render_template('index.html', scan_results=scan_summary, status='COMPLETE')
 
 # Add threat detection endpoints
 @app.route('/detect_threat', methods=['POST'])
@@ -6059,13 +6164,14 @@ def get_storage_backend():
 # Get the appropriate storage backend
 storage_uri = get_storage_backend()
 
-# Configure Flask-Limiter with 15-minute window
-rate_limit_15min = int(os.environ.get('RATE_LIMIT_15MIN', 10000))
+# Configure Flask-Limiter with retry configuration
+rate_limit_day = int(os.environ.get('RATE_LIMIT_DAY', 200))
+rate_limit_hour = int(os.environ.get('RATE_LIMIT_HOUR', 50))
 
 limiter = Limiter(
     key_func=get_remote_address,
     storage_uri=storage_uri,
-    default_limits=[f"{rate_limit_15min} per 15 minutes"],
+    default_limits=[f"{rate_limit_day} per day", f"{rate_limit_hour} per hour"],
     key_prefix="antivirus_rate_limit",
     retry_after="http-date"
 )
@@ -6076,12 +6182,10 @@ limiter.init_app(app)
 # Add custom error handler for rate limiting
 @app.errorhandler(429)
 def ratelimit_handler(e):
-    if not request.path.startswith('/api/') and request.accept_mimetypes.best != 'application/json':
-        return render_template('429.html'), 429
     response = Response(
         json.dumps({
             "error": "Rate limit exceeded",
-            "message": "Please wait 15 minutes before trying again.",
+            "message": str(e),
             "retry_after": e.retry_after
         }),
         429,
@@ -6103,7 +6207,7 @@ local_ip = socket.gethostbyname(socket.gethostname())
 limiter = Limiter(
     app=app,
     key_func=get_remote_address,
-    default_limits=["50000 per hour", "5000 per minute"]
+    default_limits=["200 per day", "50 per hour"]
 )
 
 # Add security headers
@@ -6128,12 +6232,13 @@ try:
 except Exception as e:
     logging.warning(f'Could not register cloud blueprint: {e}')
 
-# Register the voice repair assistant blueprint (optional)
+# Register the advanced EDR (ADR) protection engine endpoints
+# (on-access, fileless, Advanced Threat Control, anti-exploit, anti-tamper)
 try:
-    from voice_assistant import voice_bp
-    app.register_blueprint(voice_bp)
+    from security.edr.routes import register_edr_routes
+    register_edr_routes(app)
 except Exception as e:
-    logging.warning(f'Could not register voice assistant blueprint: {e}')
+    logging.warning(f'Could not register EDR endpoints: {e}')
 
 # Initialize threat detector
 threat_detector = ThreatDetectionModel()
@@ -6178,18 +6283,6 @@ def start_flask_server():
         raise
 
 def main():
-    from github_client import GitHubClient
-    # Initialize GitHub client
-    github_client = GitHubClient()
-
-    # Get authenticated user
-    user = github_client.get_user()
-    print(f"Authenticated as: {user.login}")
-
-    # List user's repositories
-    print("Repositories:")
-    for repo in github_client.list_repos():
-        print(f"- {repo.full_name}")
     try:
         # Initialize all components
         threat_detector = ThreatDetectionModel()
@@ -6245,6 +6338,14 @@ def main():
                 logging.info("Cloud agent started — reporting to " + _cloud_server_url)
         except Exception as e:
             logging.warning(f"Could not start cloud agent: {e}")
+
+        # Start the advanced EDR (ADR) protection engine
+        try:
+            from security.edr import get_edr_manager
+            get_edr_manager().start()
+            logging.info("EDR (ADR) protection engine started")
+        except Exception as e:
+            logging.warning(f"Could not start EDR engine: {e}")
         
         # Open browser after server has started
         protocol = 'https' if flask_ssl else 'http'
@@ -6284,3 +6385,4 @@ if __name__ == "__main__":
         print(encrypt_message("[INFO] Shutting down Flask server..."))
         logging.info(encrypt_message("[INFO] Shutting down Flask server..."))
         sys.exit(0)
+

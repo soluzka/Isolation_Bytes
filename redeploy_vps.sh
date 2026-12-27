@@ -57,122 +57,15 @@ sed -i 's/^llama-cpp-python==/#llama-cpp-python==/' requirements.txt 2>/dev/null
 sed -i 's/^pyinstaller==/#pyinstaller==/' requirements.txt 2>/dev/null || true
 /opt/antivirus-server/venv/bin/pip install --no-cache-dir -r requirements.txt gunicorn 2>&1 | tail -5
 
-# 5. Create .env and optionally collect Cloudflare API token
-echo "[5/8] Creating .env..."
-if [ ! -f /opt/antivirus-server/.env ]; then
-    CLOUD_API_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
-    cat > /opt/antivirus-server/.env << EOF
-PUBLIC_URL=https://isolation-bytes.com
-LICENSE_SERVER=https://isolation-bytes.com
-PAYMENT_URL=https://buy.stripe.com/7sY6oBaNqfsk7VrbgM0sU04
-CERT_DOMAIN=isolation-bytes.com
-# Set this if you run cloud/get_cert.py on the server to renew certificates:
-# CLOUDFLARE_API_TOKEN=
-BEHIND_PROXY=1
-PROXY_PORT=8000
-FLASK_PORT=8443
-CLOUD_API_KEY=$CLOUD_API_KEY
-EOF
-fi
-
-# Normalize .env line endings in case it was edited on Windows
-if [ -f /opt/antivirus-server/.env ]; then
-    sed -i 's/\r$//' /opt/antivirus-server/.env
-fi
-
-# If running interactively, ask for the Cloudflare API token so we can obtain
-# a Let's Encrypt origin certificate. The token is not echoed.
-if [ -t 0 ]; then
-    EXISTING_TOKEN=$(grep -E '^CLOUDFLARE_API_TOKEN=' /opt/antivirus-server/.env 2>/dev/null | cut -d= -f2- | tr -d '"'"'" | tr -d "'" | tr -d '\r')
-    if [ -z "$EXISTING_TOKEN" ]; then
-        read -sp "Cloudflare API token (Zone:Read + DNS:Edit for isolation-bytes.com), or press Enter to skip HTTPS: " CF_INPUT
-        echo
-        if [ -n "$CF_INPUT" ]; then
-            # Upsert CLOUDFLARE_API_TOKEN in .env
-            if grep -qE '^#?\s*CLOUDFLARE_API_TOKEN=' /opt/antivirus-server/.env; then
-                sed -i "s|^#\?\s*CLOUDFLARE_API_TOKEN=.*|CLOUDFLARE_API_TOKEN=$CF_INPUT|" /opt/antivirus-server/.env
-            else
-                echo "CLOUDFLARE_API_TOKEN=$CF_INPUT" >> /opt/antivirus-server/.env
-            fi
-            echo "  Cloudflare API token saved to /opt/antivirus-server/.env"
-        fi
-    fi
-fi
-
-# 6. Nginx config (HTTPS if a certificate exists or can be obtained)
-echo "[6/8] Configuring Nginx..."
-mkdir -p /opt/antivirus-server/certs
-CERT_DIR=/opt/antivirus-server/certs
-FULLCHAIN=$CERT_DIR/fullchain.pem
-PRIVKEY=$CERT_DIR/privkey.pem
-CF_TOKEN=$(grep -E '^CLOUDFLARE_API_TOKEN=' /opt/antivirus-server/.env 2>/dev/null | cut -d= -f2- | tr -d '"'"'" | tr -d "'" | tr -d '\r')
-CERT_DOMAIN=$(grep -E '^CERT_DOMAIN=' /opt/antivirus-server/.env 2>/dev/null | cut -d= -f2- | tr -d '"'"'" | tr -d "'" | tr -d '\r')
-CERT_DOMAIN=${CERT_DOMAIN:-isolation-bytes.com}
-
-MODE=http
-if [ -f "$FULLCHAIN" ] && [ -f "$PRIVKEY" ]; then
-    echo "  Using existing certificate in $CERT_DIR"
-    MODE=https
-elif [ -n "$CF_TOKEN" ]; then
-    echo "  Obtaining Let's Encrypt certificate via Cloudflare DNS for $CERT_DOMAIN..."
-    export CLOUDFLARE_API_TOKEN="$CF_TOKEN"
-    export CERT_DOMAIN="$CERT_DOMAIN"
-    export CERT_DIR="$CERT_DIR"
-    cd /opt/antivirus-server
-    /opt/antivirus-server/venv/bin/python cloud/get_cert.py
-    if [ -f "$FULLCHAIN" ] && [ -f "$PRIVKEY" ]; then
-        MODE=https
-    else
-        echo "  WARNING: certificate acquisition failed; falling back to HTTP"
-    fi
-else
-    echo "  No CLOUDFLARE_API_TOKEN set; using HTTP only."
-    echo "  Set Cloudflare SSL/TLS to Flexible or provide a CLOUDFLARE_API_TOKEN for HTTPS."
-fi
-
-if [ "$MODE" = "https" ]; then
-    cat > /etc/nginx/sites-enabled/antivirus-cloud << EOF
-server {
-    listen 80;
-    server_name $CERT_DOMAIN;
-    return 301 https://\$host\$request_uri;
-}
-server {
-    listen 443 ssl;
-    server_name $CERT_DOMAIN;
-    ssl_certificate $FULLCHAIN;
-    ssl_certificate_key $PRIVKEY;
-    location / {
-        proxy_pass http://127.0.0.1:5002;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
-}
-EOF
-else
-    cat > /etc/nginx/sites-enabled/antivirus-cloud << 'EOF'
-server {
-    listen 80;
-    server_name isolation-bytes.com;
-    location / {
-        proxy_pass http://127.0.0.1:5002;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-}
-EOF
-fi
-
+# 5. Nginx config
+echo "[5/8] Configuring Nginx..."
+cp nginx-cloud.conf /etc/nginx/sites-enabled/antivirus-cloud 2>/dev/null || true
 rm -f /etc/nginx/sites-enabled/default
 nginx -t 2>&1
 systemctl restart nginx
 
-# 7. Systemd service (1 worker to save memory)
-echo "[7/8] Creating systemd service (1 worker to prevent OOM)..."
+# 6. Systemd service (1 worker to save memory)
+echo "[6/8] Creating systemd service (1 worker to prevent OOM)..."
 cat > /etc/systemd/system/antivirus-cloud.service << 'EOF'
 [Unit]
 Description=Antivirus Cloud Server (Flask + gunicorn WSGI)
@@ -191,6 +84,20 @@ WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
 systemctl enable antivirus-cloud
+
+# 7. Create .env with payment URL
+echo "[7/8] Creating .env..."
+if [ ! -f /opt/antivirus-server/.env ]; then
+    cat > /opt/antivirus-server/.env << 'EOF'
+PUBLIC_URL=https://isolation-bytes.com
+LICENSE_SERVER=https://isolation-bytes.com
+PAYMENT_URL=https://buy.stripe.com/7sY6oBaNqfsk7VrbgM0sU04
+BEHIND_PROXY=1
+PROXY_PORT=8000
+FLASK_PORT=8443
+CLOUD_API_KEY=d63dfd43ad0543871148b37f3dbf5533731fbe3aa87fb546a8e139dbee30b198
+EOF
+fi
 
 # 8. Start everything
 echo "[8/8] Starting services..."

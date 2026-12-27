@@ -133,12 +133,6 @@ def block_ip(ip):
     """
     Block the given IP using Windows Firewall (netsh advfirewall). Only works with admin privileges.
     """
-    import ipaddress
-    try:
-        ip = str(ipaddress.ip_address(str(ip).strip()))
-    except ValueError:
-        logging.error(f'Refusing to block invalid IP: {ip!r}')
-        return
     try:
         subprocess.run([  # nosem; nosec B603
             NETSH_PATH, 'advfirewall', 'firewall', 'add', 'rule',

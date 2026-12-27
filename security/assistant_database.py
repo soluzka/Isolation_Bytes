@@ -303,26 +303,16 @@ class AssistantDatabase:
             conn.commit()
 
     def get_findings(self, limit=100, threat_type=None, min_score=0):
-        """Query findings from the database.
-
-        Uses a fixed query with optional parameter binding — the query
-        structure is determined by a boolean flag, not by interpolating
-        user input, so there is no SQL injection surface.
-        """
+        """Query findings from the database."""
         with self._connect() as conn:
+            query = 'SELECT * FROM findings WHERE risk_score >= ?'
+            params = [min_score]
             if threat_type:
-                rows = conn.execute(
-                    'SELECT * FROM findings WHERE risk_score >= ? '
-                    'AND threat_type = ? '
-                    'ORDER BY risk_score DESC, recorded_at DESC LIMIT ?',
-                    [min_score, threat_type, limit]
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    'SELECT * FROM findings WHERE risk_score >= ? '
-                    'ORDER BY risk_score DESC, recorded_at DESC LIMIT ?',
-                    [min_score, limit]
-                ).fetchall()
+                query += ' AND threat_type = ?'
+                params.append(threat_type)
+            query += ' ORDER BY risk_score DESC, recorded_at DESC LIMIT ?'
+            params.append(limit)
+            rows = conn.execute(query, params).fetchall()
             return [dict(r) for r in rows]
 
     def get_finding_stats(self):

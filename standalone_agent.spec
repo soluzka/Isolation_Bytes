@@ -3,6 +3,7 @@ import os
 
 _BASE = SPECPATH
 
+# Collect the security package and YARA rules as datas
 _security_datas = []
 _security_dir = os.path.join(_BASE, 'security')
 if os.path.isdir(_security_dir):
@@ -13,27 +14,28 @@ if os.path.isdir(_security_dir):
             _security_datas.append((src, rel))
 
 a = Analysis(
-    [os.path.join(_BASE, 'standalone_agent_unlimited.py')],
+    [os.path.join(_BASE, 'standalone_agent.py')],
     pathex=[_BASE],
     binaries=[],
     datas=_security_datas + [
+        # Include folder_watcher and scan_directories config
         (os.path.join(_BASE, 'folder_watcher.py'), '.'),
         (os.path.join(_BASE, 'scan_directories.txt'), '.'),
         (os.path.join(_BASE, 'scan_utils.py'), '.'),
         (os.path.join(_BASE, 'quarantine_utils.py'), '.'),
         (os.path.join(_BASE, 'config.py'), '.'),
         (os.path.join(_BASE, 'utils'), 'utils'),
+        # Compiled YARA rules at repo root
         (os.path.join(_BASE, 'compiled_rules.yarc'), '.'),
     ],
     hiddenimports=['psutil', 'requests', 'urllib3', 'socket', 'platform',
                    'hashlib', 'json', 'threading', 'subprocess', 'ctypes',
                    'concurrent.futures', 're', 'argparse', 'plistlib',
-                   'yara', 'cryptography.fernet', 'standalone_agent'],
-    hookspath=['C:/Users/bpier/OneDrive/Documents/antivirus-yara-rules-c/antivirus-yara-rules-c/pyinstaller_hooks', 'C:/Users/bpier/OneDrive/Documents/antivirus-yara-rules-c/antivirus-yara-rules-c/pyinstaller_hooks', 'C:/Users/bpier/OneDrive/Documents/antivirus-yara-rules-c/antivirus-yara-rules-c/pyinstaller_hooks', 'C:/Users/bpier/OneDrive/Documents/antivirus-yara-rules-c/antivirus-yara-rules-c/pyinstaller_hooks', os.path.join(_BASE, 'pyinstaller_hooks')],
+                   'yara', 'cryptography.fernet'],
+    hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['Crypto', 'Crypto.*', 'Cryptodome', 'Cryptodome.*',
-              'tensorflow', 'torch', 'torchvision', 'torchaudio', 'h5py', 'numba',
+    excludes=['tensorflow', 'torch', 'torchvision', 'torchaudio', 'h5py', 'numba',
               'IPython', 'ipykernel', 'notebook', 'pytest',
               'nltk', 'transformers', 'accelerate', 'cv2', 'redis', 'onnxruntime',
               'pyssdeep', 'ssdeep', 'tlsh', 'lief', 'lightgbm', 'pefile',
@@ -56,7 +58,7 @@ exe = EXE(
     upx=True,
     upx_exclude=[],
     runtime_tmpdir=None,
-    console=False,
+    console=False,  # No console window — runs silently
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

@@ -116,10 +116,6 @@ class NetworkThreatFeed:
         """
         if not ip:
             return None
-        try:
-            ipaddress.ip_address(ip)
-        except ValueError:
-            return None
 
         # Check cache
         now = time.time()

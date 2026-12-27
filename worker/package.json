@@ -1,0 +1,17 @@
+{
+  "name": "isolation-bytes-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker for Isolation Bytes agents and EDR telemetry",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail",
+    "kv:create": "wrangler kv namespace create EDR_KV",
+    "secret:api": "wrangler secret put API_KEY"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

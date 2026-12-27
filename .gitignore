@@ -13,19 +13,11 @@ nginx_isolation_bytes.conf
 get_admin.py
 get_admin.spec
 get_admin_username.py
-manage_admin_service.ps1
-generate_credentials.py
-make_admin_hash.py
-get_daily_admin.py
-build_admin_creds_exe.py
-gen_admin_creds_exe.py
-admin_creds_tool.py
 
 # Large tarballs / archives (1.8GB each — never commit)
 native_src.tar.gz
 native_ext.tar.gz
 scikit-learn.zip
-scikit-learn-main/
 *.tar.gz
 *.tar.bz2
 
@@ -85,6 +77,13 @@ make_pwa_icons.ps1
 logs/
 *.log.*
 
+# EDR runtime state (integrity baseline and backups)
+data/edr/
+
+# Cloudflare Worker local state and dependencies
+worker/node_modules/
+worker/.wrangler/
+
 # Python
 __pycache__/
 *.py[cod]
@@ -109,6 +108,9 @@ var/
 
 # Virtual Environment
 venv/
+.venv/
+license_data/
+agents.json
 ENV/
 env/
 
@@ -146,7 +148,6 @@ Desktop.ini
 *.pfx
 *.p12
 license_keys/private.pem
-license_data/
 start_agent.bat
 native/AntivirusServerLogin/LoginHtml.g.cs
 native/AntivirusServerLogin/EnvData.g.cs
@@ -256,8 +257,8 @@ android/.gradle/
 
 # Runtime state file
 antivirus.txt
-agents.json
-agent_commands.json
-agent_commands.json.lock
 
 # Server admin credential helper (prints daily admin login)
+
+# Third-party scikit-learn source checkout (not part of this project)
+scikit-learn-main/

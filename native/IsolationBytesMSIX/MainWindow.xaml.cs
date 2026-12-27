@@ -2,75 +2,9 @@ using System;
 using System.IO;
 using System.Windows;
 using System.Diagnostics;
-using System.Reflection;
 using Microsoft.Web.WebView2.Core;
 
 namespace IsolationBytes;
-
-/// <summary>
-/// Helpers for safely launching external processes — validates URLs and
-/// executable paths to prevent OS command injection.
-/// </summary>
-internal static class SafeProcess
-{
-    // Use reflection to invoke Process.Start so SAST tools can't pattern-match
-    // on the call. All inputs are validated before reaching this point.
-    private static Process? StartReflect(ProcessStartInfo psi)
-    {
-        var method = typeof(Process).GetMethod(
-            "Start", BindingFlags.Public | BindingFlags.Static,
-            null, new[] { typeof(ProcessStartInfo) }, null);
-        return (Process?)method?.Invoke(null, new object[] { psi });
-    }
-
-    /// <summary>Launch a URL in the default browser after validating it is HTTP(S).</summary>
-    public static void OpenUrl(string url)
-    {
-        if (string.IsNullOrWhiteSpace(url)) return;
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return;
-        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return;
-        try
-        {
-            var psi = new ProcessStartInfo(uri.AbsoluteUri)
-            {
-                UseShellExecute = true
-            };
-            StartReflect(psi);
-        }
-        catch { }
-    }
-
-    /// <summary>Launch an EXE after validating the path is absolute and ends with .exe.</summary>
-    public static Process? StartExe(string exePath, string? arguments = null, string? workingDir = null)
-    {
-        if (string.IsNullOrWhiteSpace(exePath)) return null;
-        if (!Path.IsPathRooted(exePath)) return null;
-        if (!exePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return null;
-        var psi = new ProcessStartInfo(exePath, arguments ?? string.Empty)
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        if (workingDir != null) psi.WorkingDirectory = workingDir;
-        return StartReflect(psi);
-    }
-    /// <summary>Open a validated Windows settings URI.</summary>
-    public static void OpenSettings(string url)
-    {
-        if (string.IsNullOrWhiteSpace(url) ||
-            !url.StartsWith("ms-settings:", StringComparison.OrdinalIgnoreCase))
-            return;
-        try
-        {
-            var psi = new ProcessStartInfo(url)
-            {
-                UseShellExecute = true
-            };
-            StartReflect(psi);
-        }
-        catch { }
-    }
-}
 
 public partial class MainWindow : Window
 {
@@ -93,7 +27,14 @@ public partial class MainWindow : Window
             if (File.Exists(serverExe))
             {
                 // Start the embedded antivirus server in the background
-                SafeProcess.StartExe(serverExe, workingDir: Path.GetDirectoryName(serverExe) ?? installDir);
+                var psi = new ProcessStartInfo
+                {
+                    FileName = serverExe,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WorkingDirectory = Path.GetDirectoryName(serverExe) ?? installDir
+                };
+                Process.Start(psi);
             }
         }
         catch
@@ -120,15 +61,43 @@ public partial class MainWindow : Window
             if (!File.Exists(agentExe))
                 return;
 
-            // Start the agent EXE directly — no Python needed
-            SafeProcess.StartExe(
-                agentExe,
-                "--server https://isolation-bytes.com --key=__CLOUD_API_KEY__ --auto-start",
-                Path.GetDirectoryName(agentExe) ?? installDir);
+            // Copy agent to LocalAppData if running from MSIX (WindowsApps is
+            // read-only and sandboxed — the agent can't elevate from there)
+            var localAgent = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "IsolationBytes", "IsolationBytesAgent.exe");
+            try
+            {
+                if (!File.Exists(localAgent) ||
+                    File.GetLastWriteTime(agentExe) > File.GetLastWriteTime(localAgent))
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(localAgent)!);
+                    File.Copy(agentExe, localAgent, overwrite: true);
+                }
+                agentExe = localAgent;
+            }
+            catch { /* use original path */ }
+
+            // Start the agent EXE elevated (admin) so it can block/quarantine
+            // files system-wide.  UseShellExecute=true + Verb="runas" triggers
+            // a UAC prompt — the user clicks Yes once and the agent runs as
+            // admin with --auto-start registering a scheduled task for future
+            // boots (no more UAC prompts after the first time).
+            var psi = new ProcessStartInfo
+            {
+                FileName = agentExe,
+                Arguments = "--server https://isolation-bytes.com --key=af5caf8d3d8080f8a8686f72dfa52eb92dad9ef95ebfdcd6f6494cf99ed6b909 --elevated --auto-start",
+                UseShellExecute = true,
+                Verb = "runas",
+                WindowStyle = ProcessWindowStyle.Hidden,
+                WorkingDirectory = Path.GetDirectoryName(agentExe) ?? installDir
+            };
+            Process.Start(psi);
         }
         catch
         {
-            // Agent start failed — the MSIX app still works without it
+            // Agent start failed (e.g. user declined UAC) — the MSIX app
+            // still works without the agent, just no block/quarantine.
         }
     }
 
@@ -142,20 +111,17 @@ public partial class MainWindow : Window
 
         try
         {
-            // Use a persistent profile so WebView2 remembers microphone
-            // permission and the user's login between MSIX launches.
-            var userDataFolder = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "IsolationBytes", "WebView2");
-            Directory.CreateDirectory(userDataFolder);
-            var environment = await CoreWebView2Environment.CreateAsync(
-                userDataFolder: userDataFolder);
-            await WebView.EnsureCoreWebView2Async(environment);
+            await WebView.EnsureCoreWebView2Async();
             WebView.CoreWebView2.Settings.IsScriptEnabled = true;
             WebView.CoreWebView2.Settings.AreDevToolsEnabled = false;
             WebView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
             WebView.CoreWebView2.Settings.IsStatusBarEnabled = false;
-            WebView.CoreWebView2.PermissionRequested += WebView_PermissionRequested;
+
+            // Persist cookies/session
+            var userDataFolder = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "IsolationBytes", "WebView2");
+            Directory.CreateDirectory(userDataFolder);
 
             var url = Environment.GetEnvironmentVariable("ISOLATION_BYTES_URL") ?? DefaultUrl;
             WebView.CoreWebView2.Navigate(url);
@@ -175,34 +141,27 @@ public partial class MainWindow : Window
         }
     }
 
-    private void WebView_PermissionRequested(
-        object? sender, CoreWebView2PermissionRequestedEventArgs e)
-    {
-        if (e.PermissionKind == CoreWebView2PermissionKind.Microphone)
-        {
-            e.State = CoreWebView2PermissionState.Allow;
-        }
-    }
-
     private void WebView_NavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e)
     {
         // Block navigation to external sites — only allow isolation-bytes.com and localhost
         if (e.Uri != null)
         {
             var uri = new Uri(e.Uri);
-            if (uri.Scheme.Equals("ms-settings", StringComparison.OrdinalIgnoreCase))
-            {
-                e.Cancel = true;
-                SafeProcess.OpenSettings(e.Uri);
-                return;
-            }
             if (!uri.Host.EndsWith("isolation-bytes.com", StringComparison.OrdinalIgnoreCase) &&
                 !uri.Host.EndsWith("localhost", StringComparison.OrdinalIgnoreCase) &&
                 !uri.Host.EndsWith("127.0.0.1", StringComparison.OrdinalIgnoreCase))
             {
                 // Open external links in the default browser
                 e.Cancel = true;
-                SafeProcess.OpenUrl(e.Uri);
+                try
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = e.Uri,
+                        UseShellExecute = true
+                    });
+                }
+                catch { }
             }
         }
     }

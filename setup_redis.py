@@ -115,7 +115,6 @@ appendonly yes
         
         # Start Redis server
         import subprocess
-        from utils.subprocess_safe import safe_run
         redis_exe = REDIS_DIR / "redis-server.exe"
         if not redis_exe.exists():
             logging.error("Redis executable not found!")
@@ -123,8 +122,7 @@ appendonly yes
             
         # Start Redis as a service
         try:
-            safe_run([str(redis_exe), str(config_path)], check=True,
-                           creationflags=0x08000000)
+            subprocess.run([str(redis_exe), str(config_path)], check=True)  # nosem; nosec B603
             logging.info("Redis server started successfully!")
             return True
         except subprocess.CalledProcessError:

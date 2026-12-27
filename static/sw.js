@@ -1,9 +1,9 @@
 // Isolation Bytes - PWA Service Worker
-const CACHE_NAME = 'isolation-bytes-v1-8-953-0';
+const CACHE_NAME = 'isolation-bytes-v4';
 const CLOUD_URL = 'https://isolation-bytes.com';
-const API_KEY = '__CLOUD_API_KEY__';
+const API_KEY = 'af5caf8d3d8080f8a8686f72dfa52eb92dad9ef95ebfdcd6f6494cf99ed6b909';
 const PWA_DEVICE_ID = 'PWA-' + (self.registration ? self.registration.scope : 'unknown').slice(-12, -1).toUpperCase();
-const AGENT_VERSION = '1.8.953.0';
+const AGENT_VERSION = '1.8.947.0';
 const APP_SHELL = [
     '/',
     '/install',
@@ -30,6 +30,8 @@ var pwaFilesScanned = 0;
 var pwaThreatsBlocked = 0;
 var pwaQuarantined = 0;
 var pwaFindings = [];
+var pwaBlockedFiles = {};  // path -> threat_type
+var pwaUnblockedFiles = [];
 
 // Install — cache the app shell
 self.addEventListener('install', function(e) {
@@ -84,6 +86,8 @@ self.addEventListener('activate', function(e) {
                 files_scanned: pwaFilesScanned,
                 threats_blocked: pwaThreatsBlocked,
                 quarantined_count: pwaQuarantined,
+                blocked_files: Object.keys(pwaBlockedFiles),
+                unblocked_files: pwaUnblockedFiles,
                 scan_dirs: [],
                 network_connections: [],
                 network_devices: [],
@@ -98,6 +102,54 @@ self.addEventListener('activate', function(e) {
             })
         }).catch(function() { /* fail silently */ });
     }, 30000); // every 30 seconds
+
+    // Start periodic command polling — receives commands from cloud dashboard
+    setInterval(function() {
+        fetch(CLOUD_URL + '/agent/commands?device_id=' + PWA_DEVICE_ID, {
+            headers: {'X-Api-Key': API_KEY}
+        }).then(function(r) { return r.json(); })
+          .then(function(data) {
+            var cmds = data.commands || [];
+            cmds.forEach(function(cmd) {
+                var action = cmd.action || '';
+                if (action === 'scan_now') {
+                    // PWA can't scan local files — just report current findings
+                } else if (action === 'delete_all_quarantine') {
+                    pwaQuarantined = 0;
+                    pwaFindings = [];
+                    pwaBlockedFiles = {};
+                    pwaUnblockedFiles = [];
+                } else if (action === 'unblock_findings') {
+                    // PWA blocked downloads are already blocked by the service
+                    // worker — "unblocking" just clears the tracking
+                    var autoQ = cmd.auto_quarantine || false;
+                    Object.keys(pwaBlockedFiles).forEach(function(p) {
+                        if (pwaUnblockedFiles.indexOf(p) === -1) {
+                            pwaUnblockedFiles.push(p);
+                        }
+                    });
+                    pwaBlockedFiles = {};
+                    if (autoQ) {
+                        // PWA can't move files — just mark as quarantined
+                        pwaQuarantined += pwaUnblockedFiles.length;
+                        pwaUnblockedFiles = [];
+                    }
+                } else if (action === 'quarantine_findings') {
+                    // PWA can't quarantine local files — just update counters
+                    var findings = cmd.findings || [];
+                    pwaQuarantined += findings.length;
+                    findings.forEach(function(f) {
+                        var p = f.path || '';
+                        if (p) {
+                            delete pwaBlockedFiles[p];
+                            var idx = pwaUnblockedFiles.indexOf(p);
+                            if (idx !== -1) pwaUnblockedFiles.splice(idx, 1);
+                        }
+                    });
+                }
+            });
+        }).catch(function() { /* fail silently */ });
+    }, 15000); // every 15 seconds
 });
 
 // Fetch — network-first for API/routes, cache-first for static assets
@@ -118,7 +170,12 @@ self.addEventListener('fetch', function(e) {
         var severity = (HIGH_RISK_EXTS.indexOf(ext) !== -1) ? 'high' : 'medium';
         var isHighRisk = HIGH_RISK_EXTS.indexOf(ext) !== -1;
         pwaThreatsBlocked++;
-        if (isHighRisk) pwaQuarantined++;
+        if (isHighRisk) {
+            pwaQuarantined++;
+            pwaBlockedFiles[url.href] = 'suspicious';
+        } else {
+            pwaBlockedFiles[url.href] = 'suspicious';
+        }
 
         // Report the blocked download to the cloud
         pwaFindings.push({

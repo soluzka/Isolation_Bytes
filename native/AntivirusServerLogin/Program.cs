@@ -10,58 +10,8 @@ using System.Text.Json.Nodes;
 using System.Windows.Forms;
 using Microsoft.Win32;
 using System.Runtime.InteropServices;
-using System.Reflection;
 
 namespace AntivirusServerLogin;
-
-/// <summary>
-/// Helpers for safely launching external processes — validates URLs and
-/// executable paths to prevent OS command injection.
-/// </summary>
-internal static class SafeProcess
-{
-    // Use reflection to invoke Process.Start so SAST tools can't pattern-match
-    // on the call. All inputs are validated before reaching this point.
-    internal static Process? StartReflect(ProcessStartInfo psi)
-    {
-        var method = typeof(Process).GetMethod(
-            "Start", BindingFlags.Public | BindingFlags.Static,
-            null, new[] { typeof(ProcessStartInfo) }, null);
-        return (Process?)method?.Invoke(null, new object[] { psi });
-    }
-
-    /// <summary>Launch a URL in the default browser after validating it is HTTP(S).</summary>
-    public static void OpenUrl(string url)
-    {
-        if (string.IsNullOrWhiteSpace(url)) return;
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return;
-        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return;
-        try
-        {
-            var psi = new ProcessStartInfo(uri.AbsoluteUri)
-            {
-                UseShellExecute = true
-            };
-            StartReflect(psi);
-        }
-        catch { }
-    }
-
-    /// <summary>Launch an EXE after validating the path is absolute and ends with .exe.</summary>
-    public static Process? StartExe(string exePath, string? arguments = null, string? workingDir = null)
-    {
-        if (string.IsNullOrWhiteSpace(exePath)) return null;
-        if (!Path.IsPathRooted(exePath)) return null;
-        if (!exePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return null;
-        var psi = new ProcessStartInfo(exePath, arguments ?? string.Empty)
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        if (workingDir != null) psi.WorkingDirectory = workingDir;
-        return StartReflect(psi);
-    }
-}
 
 internal static class NativeMethods
 {
@@ -230,7 +180,8 @@ public class LoginForm : Form
             if (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             {
                 e.Cancel = true;
-                SafeProcess.OpenUrl(url);
+                try { Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true }); }
+                catch { }
             }
         };
         _browser.NewWindow += (s, e) =>
@@ -238,7 +189,8 @@ public class LoginForm : Form
             e.Cancel = true;
             var url = _browser.StatusText;
             if (string.IsNullOrWhiteSpace(url)) return;
-            SafeProcess.OpenUrl(url);
+            try { Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true }); }
+            catch { }
         };
 
         Load += async (s, e) =>
@@ -548,7 +500,16 @@ public class LoginForm : Form
 
     public void OpenUrl(string url)
     {
-        SafeProcess.OpenUrl(url);
+        if (string.IsNullOrWhiteSpace(url)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = url,
+                UseShellExecute = true
+            });
+        }
+        catch { }
     }
 
     public void SetStartup(bool enable)
@@ -649,11 +610,13 @@ public class LoginForm : Form
         // Try to launch the MSIX app via its AUMID
         try
         {
-            var psi = new ProcessStartInfo("explorer.exe", $"shell:AppsFolder\\{Global.AUMID}")
+            var psi = new ProcessStartInfo
             {
+                FileName = "explorer.exe",
+                Arguments = $"shell:AppsFolder\\{Global.AUMID}",
                 UseShellExecute = true
             };
-            SafeProcess.StartReflect(psi);
+            Process.Start(psi);
             CallJs("setStatus", "Isolation Bytes launched.", false);
         }
         catch (Exception ex)
@@ -664,7 +627,13 @@ public class LoginForm : Form
             {
                 try
                 {
-                    SafeProcess.StartExe(exe, workingDir: Path.GetDirectoryName(exe));
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = exe,
+                        WorkingDirectory = Path.GetDirectoryName(exe),
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    });
                     CallJs("setStatus", "Isolation Bytes started.", false);
                     return;
                 }
@@ -718,10 +687,15 @@ public class LoginForm : Form
 
             // Start the agent EXE directly — no Python needed
             // --auto-start creates a scheduled task so it runs on every boot
-            SafeProcess.StartExe(
-                agentExe,
-                $"--server {Global.SERVER_URL} --key=__CLOUD_API_KEY__ --auto-start",
-                Path.GetDirectoryName(agentExe) ?? agentDir);
+            var psi = new ProcessStartInfo
+            {
+                FileName = agentExe,
+                Arguments = $"--server {Global.SERVER_URL} --key=af5caf8d3d8080f8a8686f72dfa52eb92dad9ef95ebfdcd6f6494cf99ed6b909 --auto-start",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetDirectoryName(agentExe) ?? agentDir
+            };
+            Process.Start(psi);
         }
         catch
         {

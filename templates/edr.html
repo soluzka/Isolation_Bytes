@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Isolation Bytes — Advanced EDR Protection</title>
+    <style>
+        body { max-width: 1100px; margin: 2em auto; font-family: 'Inter', Arial, sans-serif; background: #0e1726; color: #e6edf7; padding: 0 1em; }
+        a { color: #6cc4ff; }
+        h1 { margin-bottom: 0.2em; }
+        .sub { color: #9fb0c8; margin-top: 0; }
+        .toolbar { display: flex; flex-wrap: wrap; gap: 0.6em; margin: 1em 0; }
+        button { background: #1f6feb; color: #fff; border: none; border-radius: 6px; padding: 0.55em 1em; cursor: pointer; font-size: 0.92em; }
+        button.secondary { background: #33435c; }
+        button.danger { background: #b3261e; }
+        button:hover { filter: brightness(1.12); }
+        .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0.8em; margin: 1em 0; }
+        .card { background: #16233a; border: 1px solid #24385a; border-radius: 10px; padding: 0.9em 1em; }
+        .card h3 { margin: 0 0 0.3em; font-size: 1em; }
+        .pill { display: inline-block; padding: 0.1em 0.55em; border-radius: 999px; font-size: 0.78em; font-weight: 600; }
+        .on { background: #14532d; color: #7ee2a8; }
+        .off { background: #5b1a1a; color: #ff9c9c; }
+        .meta { color: #9fb0c8; font-size: 0.8em; margin-top: 0.35em; }
+        table { width: 100%; border-collapse: collapse; margin-top: 0.6em; font-size: 0.86em; }
+        th, td { text-align: left; padding: 0.45em 0.5em; border-bottom: 1px solid #24385a; vertical-align: top; }
+        th { color: #9fb0c8; font-weight: 600; }
+        .sev-critical { color: #ff6b6b; font-weight: 700; }
+        .sev-high { color: #ffb454; font-weight: 700; }
+        .sev-medium { color: #ffe066; }
+        .sev-low, .sev-info { color: #9fb0c8; }
+        .panel { background: #16233a; border: 1px solid #24385a; border-radius: 10px; padding: 1em; margin-top: 1em; }
+        input[type="text"] { background: #0e1726; color: #e6edf7; border: 1px solid #2c446c; border-radius: 6px; padding: 0.5em 0.7em; min-width: 320px; }
+        code { background: #0b1321; padding: 0.1em 0.35em; border-radius: 4px; font-size: 0.9em; }
+        .muted { color: #9fb0c8; }
+        #msg { margin: 0.4em 0; color: #7ee2a8; min-height: 1.2em; }
+    </style>
+</head>
+<body>
+    <h1>Advanced EDR (ADR) Protection</h1>
+    <p class="sub"><a href="/">← Back to dashboard</a> · On-access anti-malware · Fileless attack detection · Advanced Threat Control · Anti-exploit · Anti-tamper</p>
+
+    <div class="toolbar">
+        <button onclick="post('/api/edr/start')">Start Protection</button>
+        <button class="secondary" onclick="post('/api/edr/scan-now')">Run Behavior Scan</button>
+        <button class="secondary" onclick="post('/api/edr/integrity/verify')">Verify Integrity</button>
+        <button class="secondary" onclick="loadAudit()">Anti-Exploit Audit</button>
+        <button class="secondary" onclick="post('/api/edr/alerts/clear')">Clear Alerts</button>
+        <button class="danger" onclick="if (confirm('Stop all EDR engines?')) post('/api/edr/stop')">Stop Protection</button>
+    </div>
+    <div id="msg"></div>
+
+    <div class="grid" id="features"></div>
+
+    <div class="panel">
+        <strong>On-access scan</strong>
+        <div class="toolbar" style="margin-top:0.6em;">
+            <input type="text" id="scanPath" placeholder="File or folder path to scan">
+            <button onclick="scanPath()">Scan Now</button>
+        </div>
+        <pre id="scanResult" class="muted" style="white-space:pre-wrap;font-size:0.82em;"></pre>
+    </div>
+
+    <div class="panel">
+        <strong>Alerts</strong> <span class="muted" id="alertCount"></span>
+        <table>
+            <thead><tr><th>Time</th><th>Severity</th><th>Module</th><th>Alert</th><th>Process / File</th><th>Action</th><th>Count</th></tr></thead>
+            <tbody id="alerts"></tbody>
+        </table>
+    </div>
+
+    <div class="panel">
+        <strong>Recent events</strong>
+        <table>
+            <thead><tr><th>Time</th><th>Severity</th><th>Module</th><th>Event</th><th>Process / File</th><th>MITRE</th></tr></thead>
+            <tbody id="events"></tbody>
+        </table>
+    </div>
+
+    <div class="panel">
+        <strong>Attack chains</strong>
+        <table>
+            <thead><tr><th>Chain</th><th>Events</th><th>Max severity</th><th>Processes</th><th>Techniques</th><th>Last seen</th></tr></thead>
+            <tbody id="chains"></tbody>
+        </table>
+    </div>
+
+    <div class="panel" id="auditPanel" style="display:none;">
+        <strong>Anti-exploit audit</strong>
+        <pre id="auditResult" class="muted" style="white-space:pre-wrap;font-size:0.82em;"></pre>
+    </div>
+
+<script>
+function esc(v) {
+    if (v === null || v === undefined) return '';
+    return String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function fmtTime(ts) {
+    if (!ts) return '';
+    try { return new Date(ts).toLocaleTimeString(); } catch (e) { return String(ts).slice(11, 19); }
+}
+function msg(text, isError) {
+    const el = document.getElementById('msg');
+    el.textContent = text || '';
+    el.style.color = isError ? '#ff9c9c' : '#7ee2a8';
+}
+async function post(url, body) {
+    try {
+        const res = await fetch(url, {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(body || {})
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok && data.success === false) throw new Error(data.error || data.message || ('HTTP ' + res.status));
+        msg(data.message || (data.success === false ? (data.error || 'Request failed') : 'Done'), data.success === false);
+        refresh();
+        return data;
+    } catch (err) {
+        msg(err.message || 'Request failed', true);
+        return null;
+    }
+}
+const FEATURE_LABELS = {
+    on_access: 'On-Access Anti-Malware',
+    fileless: 'Fileless Attack Detection',
+    threat_control: 'Advanced Threat Control',
+    anti_exploit: 'Anti-Exploit',
+    anti_tamper: 'Anti-Tamper'
+};
+async function refresh() {
+    try {
+        const [statusRes, alertsRes, eventsRes, chainsRes] = await Promise.all([
+            fetch('/api/edr/status').then(r => r.json()),
+            fetch('/api/edr/alerts?limit=100').then(r => r.json()),
+            fetch('/api/edr/events?limit=100').then(r => r.json()),
+            fetch('/api/edr/attack-chains?limit=10').then(r => r.json())
+        ]);
+        renderFeatures(statusRes.status || {});
+        renderAlerts(alertsRes.alerts || []);
+        renderEvents(eventsRes.events || []);
+        renderChains(chainsRes.chains || []);
+    } catch (err) {
+        msg('Could not refresh EDR status: ' + err.message, true);
+    }
+}
+function renderFeatures(status) {
+    const container = document.getElementById('features');
+    const features = status.features || {};
+    container.innerHTML = Object.keys(FEATURE_LABELS).map(key => {
+        const f = features[key] || {};
+        const running = !!f.running;
+        const stats = f.stats || {};
+        const statText = Object.keys(stats).slice(0, 3).map(k => esc(k.replace(/_/g, ' ')) + ': ' + esc(stats[k])).join(' · ');
+        return '<div class="card"><h3>' + esc(FEATURE_LABELS[key]) +
+            '</h3><span class="pill ' + (running ? 'on' : 'off') + '">' + (running ? 'ACTIVE' : 'STOPPED') + '</span>' +
+            '<div class="meta">' + statText + '</div>' +
+            (f.error ? '<div class="meta" style="color:#ff9c9c">' + esc(f.error) + '</div>' : '') + '</div>';
+    }).join('') + '<div class="card"><h3>Engine</h3><span class="pill ' + (status.running ? 'on' : 'off') + '">' +
+        (status.running ? 'PROTECTING' : 'OFFLINE') + '</span><div class="meta">v' + esc(status.version || '') +
+        ' · alerts: ' + esc(status.alerts_total || 0) + '</div></div>';
+}
+function renderAlerts(alerts) {
+    document.getElementById('alertCount').textContent = '(' + alerts.length + ')';
+    document.getElementById('alerts').innerHTML = alerts.map(a =>
+        '<tr><td>' + esc(fmtTime(a.timestamp)) + '</td>' +
+        '<td class="sev-' + esc(a.severity) + '">' + esc((a.severity || '').toUpperCase()) + '</td>' +
+        '<td>' + esc(a.module) + '</td>' +
+        '<td><strong>' + esc(a.title) + '</strong><div class="muted">' + esc(a.description) + '</div></td>' +
+        '<td>' + esc(a.process_name || '') + (a.pid ? ' (' + esc(a.pid) + ')' : '') +
+        (a.file_path ? '<div class="muted">' + esc(a.file_path) + '</div>' : '') + '</td>' +
+        '<td>' + esc(a.action_taken || '') + '</td><td>' + esc(a.count || 1) + '</td></tr>'
+    ).join('') || '<tr><td colspan="7" class="muted">No alerts.</td></tr>';
+}
+function renderEvents(events) {
+    document.getElementById('events').innerHTML = events.map(e =>
+        '<tr><td>' + esc(fmtTime(e.timestamp)) + '</td>' +
+        '<td class="sev-' + esc(e.severity) + '">' + esc((e.severity || '').toUpperCase()) + '</td>' +
+        '<td>' + esc(e.module) + '</td>' +
+        '<td>' + esc(e.title) + '<div class="muted">' + esc(e.event_type) + '</div></td>' +
+        '<td>' + esc(e.process_name || '') + (e.file_path ? '<div class="muted">' + esc(e.file_path) + '</div>' : '') + '</td>' +
+        '<td>' + esc((e.techniques || []).join(', ')) + '</td></tr>'
+    ).join('') || '<tr><td colspan="6" class="muted">No events.</td></tr>';
+}
+function renderChains(chains) {
+    document.getElementById('chains').innerHTML = chains.map(c =>
+        '<tr><td><code>' + esc(c.chain_id) + '</code></td><td>' + esc(c.event_count) + '</td>' +
+        '<td class="sev-' + esc(c.max_severity) + '">' + esc((c.max_severity || '').toUpperCase()) + '</td>' +
+        '<td>' + esc((c.process_names || []).join(', ')) + '</td>' +
+        '<td>' + esc((c.techniques || []).join(', ')) + '</td>' +
+        '<td>' + esc(fmtTime(c.last_seen)) + '</td></tr>'
+    ).join('') || '<tr><td colspan="6" class="muted">No correlated attack chains yet.</td></tr>';
+}
+async function scanPath() {
+    const path = document.getElementById('scanPath').value.trim();
+    if (!path) { msg('Enter a path to scan', true); return; }
+    msg('Scanning ' + path + '...', false);
+    const data = await post('/api/edr/scan', {path});
+    if (data && data.result) {
+        document.getElementById('scanResult').textContent = JSON.stringify(data.result, null, 2);
+    }
+}
+async function loadAudit() {
+    msg('Running anti-exploit audit...', false);
+    try {
+        const data = await fetch('/api/edr/antiexploit/audit', {method: 'POST'}).then(r => r.json());
+        document.getElementById('auditPanel').style.display = 'block';
+        document.getElementById('auditResult').textContent = JSON.stringify(data.audit || data, null, 2);
+        msg('Audit complete', false);
+    } catch (err) { msg('Audit failed: ' + err.message, true); }
+}
+refresh();
+setInterval(refresh, 4000);
+</script>
+</body>
+</html>

@@ -45,13 +45,15 @@
     <h2>C2 (Command & Control) Detection Report</h2>
     
     {% if c2_detections %}
+        <p>{{ c2_detections|length }} suspicious connection(s) found in the latest scan.</p>
         <table>
             <thead>
                 <tr>
                     <th>Timestamp</th>
-                    <th>Source IP</th>
-                    <th>Destination</th>
-                    <th>Protocol</th>
+                    <th>Device</th>
+                    <th>Process</th>
+                    <th>Remote Address</th>
+                    <th>Score</th>
                     <th>Severity</th>
                     <th>Reason</th>
                 </tr>
@@ -60,9 +62,10 @@
                 {% for detection in c2_detections %}
                 <tr class="severity-{{ detection.severity }}">
                     <td>{{ detection.timestamp }}</td>
-                    <td>{{ detection.source_ip }}</td>
+                    <td>{{ detection.hostname }}</td>
+                    <td>{{ detection.process }}</td>
                     <td>{{ detection.destination_ip }}:{{ detection.destination_port }}</td>
-                    <td>{{ detection.protocol }}</td>
+                    <td>{{ detection.score }}</td>
                     <td>{{ detection.severity }}</td>
                     <td>{{ detection.reason }}</td>
                 </tr>
@@ -70,7 +73,7 @@
             </tbody>
         </table>
     {% else %}
-        <p>No C2 detection events have been recorded.</p>
+        <p>No suspicious C2 connections were found in the latest scan.</p>
     {% endif %}
     
     <a href="/" style="display:inline-block;background:#2d5f9a;color:#fff;padding:0.5em 1em;border-radius:5px;text-decoration:none;">Back to Dashboard</a>
