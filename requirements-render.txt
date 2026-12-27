@@ -16,7 +16,7 @@ click>=8.3.3
 Jinja2
 
 # Cryptography for file encryption/decryption
-cryptography>=50.0.0
+cryptography>=51.0.1
 
 # Requests for HTTP file download
 requests
