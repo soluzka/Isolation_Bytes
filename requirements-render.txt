@@ -31,7 +31,7 @@ psutil
 pandas
 matplotlib
 seaborn
-numpy>=2.0.0,<2.3.0
+numpy>=2.5.5,<2.6.0
 scipy<1.13.0
 scikit-learn>=1.7.0
 
