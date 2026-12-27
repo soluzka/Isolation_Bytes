@@ -163,6 +163,8 @@ def push_admin_credentials(server, api_key, username, pw_hash, password=None):
     req = urllib.request.Request(target, data=body, method='POST', headers={
         'Content-Type': 'application/json',
         'X-Api-Key': api_key,
+        # Cloudflare blocks the default Python-urllib user agent (error 1010).
+        'User-Agent': 'IsolationBytes-AdminHash/1.0',
     })
     try:
         with urllib.request.urlopen(req, timeout=25) as resp:
