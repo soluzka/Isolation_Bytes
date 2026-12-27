@@ -1,4 +1,4 @@
-﻿# Isolation Bytes - Python dependencies
+# Isolation Bytes - Python dependencies
 # Compatible with Python 3.10+
 
 # ---- Flask web framework ----
@@ -119,7 +119,7 @@ onnxruntime>=1.15.0
 onnxmltools>=1.11.0
 
 # Let's Encrypt / ACME
-certbot>=2.0.0
+certbot>=5.12.1
 certbot-dns-godaddy>=2.0.0
 acme>=2.0.0
 pyopenssl>=23.0.0
