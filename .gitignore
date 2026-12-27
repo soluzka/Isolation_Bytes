@@ -233,6 +233,10 @@ cloudflared.exe
 cloudflared.msi
 cloudflared/
 
+# Cloudflare tunnel login data (cert.pem, tunnel credentials JSON, config.yml)
+.cloudflared/
+cert.pem
+
 # Cloud deployment configs (nginx, systemd, deploy.sh for the VPS)
 deploy/
 
